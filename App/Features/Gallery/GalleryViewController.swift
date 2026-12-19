@@ -4,14 +4,26 @@ import UIKit
 
 /// The camera's photos as a grid grouped by day. The last listing shows at
 /// once from cache; thumbnails load as cells appear.
+///
+/// Scrolling stays smooth while the card is read: thumbnails are decoded off
+/// the main thread and cached, only cells whose data changed are refreshed,
+/// and regrouping (photos moving into their day) waits until scrolling stops.
 final class GalleryViewController: UIViewController, UICollectionViewDelegate {
     private let model: GalleryModel
     private let environment: AppEnvironment
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<String, UInt32>!
     private let statusView = UIContentUnavailableView(configuration: .loading())
-    private var lastRevision = -1
     private var lastFinishedJobs = -1
+
+    /// Selected photos (edit mode). Kept here, not in the collection view, so
+    /// it survives regrouping and collapsed days.
+    private var selected: Set<UInt32> = []
+    private var collapsed: Set<String> = []
+    private var sections: [GallerySection] = []
+    private var pendingSections: [GallerySection]?
+    private let images = NSCache<NSNumber, UIImage>()
+    private var decoding: Set<UInt32> = []
 
     private lazy var selectButton = UIBarButtonItem(title: String(localized: "Select"), primaryAction: UIAction { [weak self] _ in
         self?.setEditing(!(self?.isEditing ?? false), animated: true)
@@ -26,35 +38,43 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         }, for: .valueChanged)
         return control
     }()
-    private lazy var downloadNewButton = UIBarButtonItem(title: String(localized: "Download New"), primaryAction: UIAction { [weak self] _ in
-        self?.downloadAllNew()
-    })
+    /// Compact so the All / New switch keeps its room in the title.
+    private lazy var downloadNewButton: UIBarButtonItem = {
+        let item = UIBarButtonItem(image: UIImage(systemName: "arrow.down.circle"), primaryAction: UIAction { [weak self] _ in
+            self?.downloadAllNew()
+        })
+        item.accessibilityLabel = String(localized: "Download New")
+        return item
+    }()
     private lazy var downloadButton = UIBarButtonItem(title: String(localized: "Download"), primaryAction: UIAction { [weak self] _ in
         self?.downloadSelection()
     })
     private lazy var selectNewButton = UIBarButtonItem(title: String(localized: "Select New"), primaryAction: UIAction { [weak self] _ in
-        self?.selectNotImported()
+        self?.toggleSelectNew()
     })
 
     init(model: GalleryModel, environment: AppEnvironment) {
         self.model = model
         self.environment = environment
         super.init(nibName: nil, bundle: nil)
+        images.countLimit = 800
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    private var collapsedKey: String { "GalleryCollapsed.\(model.camera?.id.uuidString ?? "none")" }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = String(localized: "Photos")
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = .systemBackground
+        collapsed = Set(UserDefaults.standard.stringArray(forKey: collapsedKey) ?? [])
 
         collectionView = UICollectionView(frame: view.bounds, collectionViewLayout: Self.layout())
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.delegate = self
-        collectionView.allowsMultipleSelectionDuringEditing = true
         view.addSubview(collectionView)
 
         statusView.frame = view.bounds
@@ -64,20 +84,18 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         let cell = UICollectionView.CellRegistration<GalleryCell, UInt32> { [weak self] cell, _, handle in
             guard let self else { return }
             cell.configure(
-                thumbnail: model.thumbnails[handle],
+                image: image(for: handle),
                 info: model.infos[handle],
                 imported: model.isImported(handle),
-                queued: model.isQueued(handle)
+                queued: model.isQueued(handle),
+                selected: isEditing ? selected.contains(handle) : nil
             )
         }
         let header = UICollectionView.SupplementaryRegistration<GalleryHeaderView>(
             elementKind: UICollectionView.elementKindSectionHeader
         ) { [weak self] view, _, indexPath in
-            guard let self, let section = dataSource.sectionIdentifier(for: indexPath.section),
-                  let info = model.sections.first(where: { $0.id == section }) else { return }
-            view.configure(title: Self.title(for: info), count: info.handles.count) { [weak self] in
-                self?.selectSection(indexPath.section)
-            }
+            guard let self, let id = dataSource.sectionIdentifier(for: indexPath.section) else { return }
+            configureHeader(view, section: id)
         }
         dataSource = UICollectionViewDiffableDataSource(collectionView: collectionView) { collectionView, indexPath, handle in
             collectionView.dequeueConfiguredReusableCell(using: cell, for: indexPath, item: handle)
@@ -85,7 +103,8 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         dataSource.supplementaryViewProvider = { collectionView, _, indexPath in
             collectionView.dequeueConfiguredReusableSupplementary(using: header, for: indexPath)
         }
-        model.onItemsLoaded = { [weak self] sections in self?.apply(sections) }
+        model.onItemsLoaded = { [weak self] sections in self?.receive(sections) }
+        model.onItemsChanged = { [weak self] handles in self?.refresh(handles) }
         navigationItem.rightBarButtonItems = [selectButton, cardButton]
         navigationItem.titleView = filterControl
         toolbarItems = [selectNewButton, .flexibleSpace(), downloadButton]
@@ -137,10 +156,11 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
                 showStatus(nil)
             }
         case .failed(let message):
-            navigationItem.subtitle = hasItems ? String(localized: "Offline – showing the last listing") : nil
             if hasItems {
+                navigationItem.subtitle = String(localized: "Offline – tap ↻ to reconnect")
                 showStatus(nil)
             } else {
+                navigationItem.subtitle = nil
                 var config = UIContentUnavailableConfiguration.empty()
                 config.image = UIImage(systemName: "wifi.exclamationmark")
                 config.text = String(localized: "Can't reach the camera")
@@ -151,16 +171,8 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
                 config.buttonProperties.primaryAction = UIAction { [weak self] _ in self?.reconnect() }
                 showStatus(config)
             }
-            if hasItems, presentedViewController == nil, isViewLoaded, view.window != nil {
-                navigationItem.subtitle = String(localized: "Offline – tap ↻ to reconnect")
-            }
         }
 
-        // Thumbnails / infos arrived: refresh visible cells only.
-        if model.revision != lastRevision {
-            lastRevision = model.revision
-            reconfigureVisible()
-        }
         // Downloads finishing change the badges and the "new" count.
         let finished = environment.transfers.jobs.filter(\.state.isFinished).count
         if finished != lastFinishedJobs {
@@ -178,7 +190,8 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         })
         var left: [UIBarButtonItem] = []
         if model.isConnected && model.newCount > 0 && !isEditing {
-            downloadNewButton.title = String(localized: "Download \(model.newCount) New")
+            downloadNewButton.badge = .count(model.newCount)
+            downloadNewButton.accessibilityValue = String(localized: "\(model.newCount) new")
             left.append(downloadNewButton)
         }
         if case .failed = model.phase, hasItems {
@@ -205,24 +218,94 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         Task { await model.open() }
     }
 
+    // MARK: Data
+
+    private var isScrolling: Bool {
+        collectionView.isDragging || collectionView.isDecelerating || collectionView.isTracking
+    }
+
+    private func receive(_ sections: [GallerySection]) {
+        // Regrouping moves photos under the finger; wait until scrolling stops.
+        if isScrolling && !self.sections.isEmpty {
+            pendingSections = sections
+            return
+        }
+        apply(sections)
+    }
+
+    private func applyPendingSections() {
+        guard let pending = pendingSections, !isScrolling else { return }
+        pendingSections = nil
+        apply(pending)
+    }
+
     private func apply(_ sections: [GallerySection]) {
+        self.sections = sections
         var snapshot = NSDiffableDataSourceSnapshot<String, UInt32>()
         for section in sections {
             snapshot.appendSections([section.id])
-            snapshot.appendItems(section.handles, toSection: section.id)
+            if !collapsed.contains(section.id) {
+                snapshot.appendItems(section.handles, toSection: section.id)
+            }
         }
-        // Headers show counts; reload them when membership changes.
-        snapshot.reloadSections(snapshot.sectionIdentifiers)
         dataSource.apply(snapshot, animatingDifferences: false)
+        refreshHeaders()
     }
 
-    private func reconfigureVisible() {
-        var snapshot = dataSource.snapshot()
-        let visible = collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+    /// Re-applies the current sections (collapse / expand).
+    private func reapply(animated: Bool) {
+        var snapshot = NSDiffableDataSourceSnapshot<String, UInt32>()
+        for section in sections {
+            snapshot.appendSections([section.id])
+            if !collapsed.contains(section.id) {
+                snapshot.appendItems(section.handles, toSection: section.id)
+            }
+        }
+        dataSource.apply(snapshot, animatingDifferences: animated)
+        refreshHeaders()
+    }
+
+    /// Thumbnails / info arrived: refresh just those cells, if on screen.
+    private func refresh(_ handles: Set<UInt32>) {
+        for handle in handles { images.removeObject(forKey: NSNumber(value: handle)) }
+        let visible = collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }.filter(handles.contains)
         guard !visible.isEmpty else { return }
+        var snapshot = dataSource.snapshot()
         snapshot.reconfigureItems(visible)
         dataSource.apply(snapshot, animatingDifferences: false)
     }
+
+    private func reconfigure(_ handles: [UInt32]) {
+        var snapshot = dataSource.snapshot()
+        let present = handles.filter { snapshot.indexOfItem($0) != nil }
+        guard !present.isEmpty else { return }
+        snapshot.reconfigureItems(present)
+        dataSource.apply(snapshot, animatingDifferences: false)
+    }
+
+    /// Decoded, display-ready thumbnail; decodes off the main thread on a miss.
+    private func image(for handle: UInt32) -> UIImage? {
+        let key = NSNumber(value: handle)
+        if let image = images.object(forKey: key) { return image }
+        guard let data = model.thumbnails[handle], !decoding.contains(handle) else { return nil }
+        decoding.insert(handle)
+        let orientation = model.infos[handle]?.orientation ?? 1
+        let side = 240 * (view.window?.screen.scale ?? 3) / 3
+        Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) {
+                GalleryCell.decode(data, orientation: orientation, maxSide: side)
+            }.value
+            guard let self else { return }
+            self.decoding.remove(handle)
+            if let image {
+                self.images.setObject(image, forKey: key)
+                self.reconfigure([handle])
+            }
+        }
+        return nil
+    }
+
+    // MARK: Headers
 
     static func title(for section: GallerySection) -> String {
         switch section.id {
@@ -238,6 +321,34 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         }
     }
 
+    private func configureHeader(_ view: GalleryHeaderView, section id: String) {
+        guard let section = sections.first(where: { $0.id == id }) else { return }
+        let allSelected = !section.handles.isEmpty && section.handles.allSatisfy(selected.contains)
+        view.configure(
+            title: Self.title(for: section),
+            count: section.handles.count,
+            collapsed: collapsed.contains(id),
+            selection: isEditing ? (allSelected ? .deselect : .select) : nil,
+            onToggleCollapse: { [weak self] in self?.toggleCollapse(id) },
+            onSelect: { [weak self] in self?.toggleSelection(ofSection: id) }
+        )
+    }
+
+    private func refreshHeaders() {
+        for indexPath in collectionView.indexPathsForVisibleSupplementaryElements(ofKind: UICollectionView.elementKindSectionHeader) {
+            guard let view = collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: indexPath) as? GalleryHeaderView,
+                  let id = dataSource.sectionIdentifier(for: indexPath.section) else { continue }
+            configureHeader(view, section: id)
+        }
+    }
+
+    private func toggleCollapse(_ id: String) {
+        if collapsed.contains(id) { collapsed.remove(id) } else { collapsed.insert(id) }
+        UserDefaults.standard.set(Array(collapsed), forKey: collapsedKey)
+        if let pending = pendingSections { pendingSections = nil; sections = pending }
+        reapply(animated: true)
+    }
+
     private static func layout() -> UICollectionViewLayout {
         UICollectionViewCompositionalLayout { _, environment in
             let width = environment.container.effectiveContentSize.width
@@ -250,7 +361,7 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
             )
             let section = NSCollectionLayoutSection(group: group)
             let header = NSCollectionLayoutBoundarySupplementaryItem(
-                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(44)),
+                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(44)),
                 elementKind: UICollectionView.elementKindSectionHeader, alignment: .top
             )
             header.pinToVisibleBounds = true
@@ -263,44 +374,51 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
 
     override func setEditing(_ editing: Bool, animated: Bool) {
         super.setEditing(editing, animated: animated)
-        collectionView.isEditing = editing
+        if !editing { selected.removeAll() }
         selectButton.title = editing ? String(localized: "Done") : String(localized: "Select")
         navigationController?.setToolbarHidden(!editing, animated: animated)
-        if !editing {
-            collectionView.indexPathsForSelectedItems?.forEach { collectionView.deselectItem(at: $0, animated: false) }
-        }
+        reconfigure(collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) })
+        refreshHeaders()
         setNeedsUpdateProperties()
     }
 
     private func updateToolbar() {
-        let count = collectionView?.indexPathsForSelectedItems?.count ?? 0
+        let count = selected.count
         downloadButton.isEnabled = count > 0 && model.isConnected
         downloadButton.title = count > 0 ? String(localized: "Download \(count)") : String(localized: "Download")
+        selectNewButton.title = count > 0 ? String(localized: "Deselect All") : String(localized: "Select New")
     }
 
-    private func selectNotImported() {
-        let snapshot = dataSource.snapshot()
-        for section in snapshot.sectionIdentifiers {
-            for handle in snapshot.itemIdentifiers(inSection: section) where !model.isImported(handle) {
-                if let indexPath = dataSource.indexPath(for: handle) {
-                    collectionView.selectItem(at: indexPath, animated: false, scrollPosition: [])
-                }
-            }
+    private func setSelected(_ handles: some Sequence<UInt32>, _ on: Bool) {
+        var touched: [UInt32] = []
+        for handle in handles where selected.contains(handle) != on {
+            if on { selected.insert(handle) } else { selected.remove(handle) }
+            touched.append(handle)
         }
+        reconfigure(touched)
+        refreshHeaders()
         updateToolbar()
     }
 
-    /// Header "Select" in edit mode picks a whole day.
-    private func selectSection(_ section: Int) {
+    private func toggleSelectNew() {
+        if !selected.isEmpty {
+            setSelected(Array(selected), false)
+        } else {
+            setSelected(sections.flatMap(\.handles).filter { !model.isImported($0) }, true)
+        }
+    }
+
+    /// Header "Select" picks a whole day (also when collapsed); again to clear.
+    private func toggleSelection(ofSection id: String) {
+        guard let section = sections.first(where: { $0.id == id }) else { return }
         if !isEditing { setEditing(true, animated: true) }
-        for item in 0..<collectionView.numberOfItems(inSection: section) {
-            collectionView.selectItem(at: IndexPath(item: item, section: section), animated: false, scrollPosition: [])
-        }
-        updateToolbar()
+        let allSelected = section.handles.allSatisfy(selected.contains)
+        setSelected(section.handles, !allSelected)
     }
 
     private func downloadSelection() {
-        let handles = (collectionView.indexPathsForSelectedItems ?? []).compactMap { dataSource.itemIdentifier(for: $0) }
+        let order = sections.flatMap(\.handles)
+        let handles = order.filter(selected.contains)
         guard !handles.isEmpty else { return }
         Task {
             await model.download(handles)
@@ -334,24 +452,34 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
+        collectionView.deselectItem(at: indexPath, animated: false)
+        guard let handle = dataSource.itemIdentifier(for: indexPath) else { return }
         if isEditing {
-            updateToolbar()
+            // Tap toggles: a selected photo is deselected again.
+            setSelected([handle], !selected.contains(handle))
             return
         }
-        collectionView.deselectItem(at: indexPath, animated: false)
         let handles = dataSource.snapshot().itemIdentifiers
-        guard let handle = dataSource.itemIdentifier(for: indexPath), let index = handles.firstIndex(of: handle) else { return }
+        guard let index = handles.firstIndex(of: handle) else { return }
         let viewer = PhotoViewerViewController(model: model, handles: handles, startIndex: index)
         navigationController?.pushViewController(viewer, animated: true)
     }
 
-    func collectionView(_ collectionView: UICollectionView, didDeselectItemAt indexPath: IndexPath) {
-        updateToolbar()
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { applyPendingSections() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        applyPendingSections()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        applyPendingSections()
     }
 
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint) -> UIContextMenuConfiguration? {
         let handles = indexPaths.compactMap { dataSource.itemIdentifier(for: $0) }
-        guard !handles.isEmpty, model.isConnected else { return nil }
+        guard !handles.isEmpty, model.isConnected, !isEditing else { return nil }
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
             UIMenu(children: [
                 UIAction(title: String(localized: "Download"), image: UIImage(systemName: "arrow.down.circle")) { _ in
@@ -362,10 +490,16 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
     }
 }
 
-/// Day header: date on the left, item count and a "Select" shortcut on the right.
+/// Day header: chevron + date (tap to fold the day), then the count, or
+/// Select / Deselect in edit mode.
 final class GalleryHeaderView: UICollectionReusableView {
+    enum Selection { case select, deselect }
+
+    private let chevron = UIImageView()
     private let titleLabel = UILabel()
+    private let countLabel = UILabel()
     private let selectButton = UIButton(configuration: .plain())
+    private var onToggleCollapse: (() -> Void)?
     private var onSelect: (() -> Void)?
 
     override init(frame: CGRect) {
@@ -375,31 +509,58 @@ final class GalleryHeaderView: UICollectionReusableView {
         background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(background)
 
+        chevron.image = UIImage(systemName: "chevron.down")
+        chevron.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
+        chevron.tintColor = .secondaryLabel
+        chevron.contentMode = .center
         titleLabel.font = .preferredFont(forTextStyle: .headline)
         titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        countLabel.font = .preferredFont(forTextStyle: .subheadline)
+        countLabel.textColor = .secondaryLabel
         selectButton.configuration?.buttonSize = .small
-        selectButton.translatesAutoresizingMaskIntoConstraints = false
         selectButton.addAction(UIAction { [weak self] _ in self?.onSelect?() }, for: .primaryActionTriggered)
-        addSubview(titleLabel)
-        addSubview(selectButton)
+
+        let leading = UIStackView(arrangedSubviews: [chevron, titleLabel])
+        leading.spacing = 8
+        leading.alignment = .center
+        let row = UIStackView(arrangedSubviews: [leading, UIView(), countLabel, selectButton])
+        row.alignment = .center
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
         NSLayoutConstraint.activate([
-            titleLabel.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
-            selectButton.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-            selectButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-            selectButton.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
+            chevron.widthAnchor.constraint(equalToConstant: 16),
+            row.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        isAccessibilityElement = false
+        leading.isAccessibilityElement = true
+        leading.accessibilityTraits = .button
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(title: String, count: Int, onSelect: @escaping () -> Void) {
+    @objc private func tapped(_ gesture: UITapGestureRecognizer) {
+        // Taps on the Select button are handled by the button.
+        if selectButton.isHidden == false, selectButton.bounds.contains(gesture.location(in: selectButton)) { return }
+        onToggleCollapse?()
+    }
+
+    func configure(title: String, count: Int, collapsed: Bool, selection: Selection?,
+                   onToggleCollapse: @escaping () -> Void, onSelect: @escaping () -> Void) {
         titleLabel.text = title
-        selectButton.configuration?.title = String(localized: "\(count) · Select")
+        countLabel.text = "\(count)"
+        chevron.transform = collapsed ? CGAffineTransform(rotationAngle: -.pi / 2) : .identity
+        selectButton.isHidden = selection == nil
+        selectButton.configuration?.title = selection == .deselect ? String(localized: "Deselect") : String(localized: "Select")
+        self.onToggleCollapse = onToggleCollapse
         self.onSelect = onSelect
+        let state = collapsed ? String(localized: "collapsed") : String(localized: "expanded")
+        (chevron.superview as? UIStackView)?.accessibilityLabel = "\(title), \(count), \(state)"
     }
 }
 
@@ -444,27 +605,13 @@ final class GalleryCell: UICollectionViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    override var isSelected: Bool {
-        didSet { updateSelection() }
-    }
-
-    override func updateConfiguration(using state: UICellConfigurationState) {
-        super.updateConfiguration(using: state)
-        updateSelection(editing: state.isEditing)
-    }
-
-    private func updateSelection(editing: Bool? = nil) {
-        let editing = editing ?? configurationState.isEditing
-        checkmark.isHidden = !(editing && isSelected)
-        imageView.alpha = editing && isSelected ? 0.7 : 1
-    }
-
-    func configure(thumbnail: Data?, info: PTPObjectInfo?, imported: Bool, queued: Bool) {
-        if let thumbnail, let image = UIImage(data: thumbnail) {
-            imageView.image = Self.oriented(image, info?.orientation ?? 1)
+    /// `selected` is nil outside edit mode.
+    func configure(image: UIImage?, info: PTPObjectInfo?, imported: Bool, queued: Bool, selected: Bool?) {
+        if let image {
+            imageView.image = image
             imageView.contentMode = .scaleAspectFill
         } else {
-            // No thumbnail (yet, or the camera has none for this file).
+            // Not decoded yet, or the camera has no thumbnail for this file.
             imageView.image = UIImage(systemName: info?.isVideo == true ? "video" : "photo")
             imageView.tintColor = .tertiaryLabel
             imageView.contentMode = .center
@@ -477,9 +624,23 @@ final class GalleryCell: UICollectionViewCell {
         }
         if imported { badges.addArrangedSubview(Self.badge("checkmark.circle.fill")) }
         else if queued { badges.addArrangedSubview(Self.badge("arrow.down.circle.fill")) }
+
+        let isOn = selected == true
+        checkmark.isHidden = !isOn
+        imageView.alpha = isOn ? 0.7 : 1
+        accessibilityTraits = isOn ? [.button, .selected] : .button
     }
 
-    private static func oriented(_ image: UIImage, _ orientation: Int) -> UIImage {
+    /// Decodes a camera thumbnail into a display-ready image. Runs off the main thread.
+    nonisolated static func decode(_ data: Data, orientation: Int, maxSide: CGFloat) -> UIImage? {
+        guard let image = UIImage(data: data) else { return nil }
+        let oriented = oriented(image, orientation)
+        let scale = min(1, maxSide / max(oriented.size.width, oriented.size.height))
+        let target = CGSize(width: oriented.size.width * scale, height: oriented.size.height * scale)
+        return oriented.preparingThumbnail(of: target) ?? oriented.preparingForDisplay() ?? oriented
+    }
+
+    nonisolated private static func oriented(_ image: UIImage, _ orientation: Int) -> UIImage {
         guard let cg = image.cgImage else { return image }
         let mapped: UIImage.Orientation = switch orientation {
         case 3: .down

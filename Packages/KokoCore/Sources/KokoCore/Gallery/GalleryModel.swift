@@ -42,8 +42,6 @@ public final class GalleryModel {
     }
     public private(set) var storages: [PTPStorage] = []
     public private(set) var currentStorageID: Int32 = 0
-    /// Bumped when a thumbnail or info arrives; visible cells refresh.
-    public private(set) var revision = 0
     public private(set) var cameraState: PTPCameraState?
     /// Photos whose object info is still unknown (day grouping incomplete).
     public private(set) var pendingInfoCount = 0
@@ -52,7 +50,14 @@ public final class GalleryModel {
 
     @ObservationIgnored public private(set) var infos: [UInt32: PTPObjectInfo] = [:]
     @ObservationIgnored public private(set) var thumbnails: [UInt32: Data] = [:]
+    /// Day sections changed (membership or order). Not called when a rebuild
+    /// gives the same result.
     @ObservationIgnored public var onItemsLoaded: (([GallerySection]) -> Void)?
+    /// Thumbnails or infos arrived for these handles; batched (~8 per second)
+    /// so the grid reconfigures a few cells at a time, not one per arrival.
+    @ObservationIgnored public var onItemsChanged: ((Set<UInt32>) -> Void)?
+    @ObservationIgnored private var changed: Set<UInt32> = []
+    @ObservationIgnored private var changeFlush: Task<Void, Never>?
 
     @ObservationIgnored private let coordinator: CameraCoordinator
     @ObservationIgnored private let transfers: TransferManager
@@ -193,11 +198,25 @@ public final class GalleryModel {
 
     // MARK: Sections
 
-    /// Coalesce bursts of info arrivals into one rebuild.
+    private func markChanged(_ handle: UInt32) {
+        changed.insert(handle)
+        guard changeFlush == nil else { return }
+        changeFlush = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self else { return }
+            self.changeFlush = nil
+            let batch = self.changed
+            self.changed.removeAll()
+            if !batch.isEmpty { self.onItemsChanged?(batch) }
+        }
+    }
+
+    /// Coalesce bursts of info arrivals into one rebuild (about once a second:
+    /// each rebuild can move photos between days).
     private func scheduleSectionRebuild() {
         guard sectionRebuild == nil else { return }
         sectionRebuild = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
+            try? await Task.sleep(for: .seconds(1))
             self?.sectionRebuild = nil
             self?.rebuildSections()
         }
@@ -234,18 +253,20 @@ public final class GalleryModel {
         }
         let dated = order.filter { $0 != "unknown" && $0 != "undated" }.sorted(by: >)
         let rest = ["undated", "unknown"].filter { byDay[$0] != nil }
-        sections = (dated + rest).compactMap { key in
+        let rebuilt = (dated + rest).compactMap { key in
             byDay[key].map { GallerySection(id: key, date: $0.date, handles: $0.handles) }
         }
-        pendingInfoCount = pending
-        newCount = fresh
-        onItemsLoaded?(sections)
+        if pendingInfoCount != pending { pendingInfoCount = pending }
+        if newCount != fresh { newCount = fresh }
+        guard rebuilt != sections else { return }
+        sections = rebuilt
+        onItemsLoaded?(rebuilt)
     }
 
     /// Call after downloads change, so badges and the "new" filter update.
     public func refreshStatus() {
         rebuildSections()
-        revision &+= 1
+        onItemsChanged?(Set(handles))
     }
 
     // MARK: Lazy loading
@@ -255,7 +276,7 @@ public final class GalleryModel {
         if thumbnails[handle] != nil, infos[handle] != nil { return }
         if let info = infos[handle], let data = cache?.thumbnail(for: info) {
             storeThumbnail(data, for: handle)
-            revision &+= 1
+            markChanged(handle)
             return
         }
         wanted.removeAll { $0 == handle }
@@ -302,7 +323,7 @@ public final class GalleryModel {
                             self.cache?.storeThumbnail(data, for: info)
                         }
                     }
-                    self.revision &+= 1
+                    self.markChanged(handle)
                 } catch let error as PTPError where error.isConnectionLost {
                     self.phase = .failed(CameraCoordinator.message(for: error))
                     break
