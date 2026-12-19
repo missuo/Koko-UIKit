@@ -1,4 +1,5 @@
 import FujiPTP
+import ImageIO
 import KokoCore
 import UIKit
 
@@ -24,6 +25,15 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
     private var pendingSections: [GallerySection]?
     private let images = NSCache<NSNumber, UIImage>()
     private var decoding: Set<UInt32> = []
+    /// Thumbnail decoding stays off Swift's cooperative pool: blocking image
+    /// work there starves every other task (loading, event polling, reconnect).
+    private let decodeQueue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "gallery.decode"
+        queue.maxConcurrentOperationCount = 2
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
 
     private lazy var selectButton = UIBarButtonItem(title: String(localized: "Select"), primaryAction: UIAction { [weak self] _ in
         self?.setEditing(!(self?.isEditing ?? false), animated: true)
@@ -301,15 +311,15 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         decoding.insert(handle)
         let orientation = model.infos[handle]?.orientation ?? 1
         let side = 240 * (view.window?.screen.scale ?? 3) / 3
-        Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) {
-                GalleryCell.decode(data, orientation: orientation, maxSide: side)
-            }.value
-            guard let self else { return }
-            self.decoding.remove(handle)
-            if let image {
-                self.images.setObject(image, forKey: key)
-                self.reconfigure([handle])
+        decodeQueue.addOperation { [weak self] in
+            let image = GalleryCell.decode(data, orientation: orientation, maxSide: side)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.decoding.remove(handle)
+                if let image {
+                    self.images.setObject(image, forKey: key)
+                    self.reconfigure([handle])
+                }
             }
         }
         return nil
@@ -656,12 +666,18 @@ final class GalleryCell: UICollectionViewCell {
     }
 
     /// Decodes a camera thumbnail into a display-ready image. Runs off the main thread.
+    /// ImageIO decodes straight to the target size (subsampling large JPEGs),
+    /// so even a full-size image used as a thumbnail stays cheap.
     nonisolated static func decode(_ data: Data, orientation: Int, maxSide: CGFloat) -> UIImage? {
-        guard let image = UIImage(data: data) else { return nil }
-        let oriented = oriented(image, orientation)
-        let scale = min(1, maxSide / max(oriented.size.width, oriented.size.height))
-        let target = CGSize(width: oriented.size.width * scale, height: oriented.size.height * scale)
-        return oriented.preparingThumbnail(of: target) ?? oriented.preparingForDisplay() ?? oriented
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
+            kCGImageSourceCreateThumbnailWithTransform: false,   // orientation comes from the camera's object info
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return oriented(UIImage(cgImage: cgImage), orientation)
     }
 
     nonisolated private static func oriented(_ image: UIImage, _ orientation: Int) -> UIImage {

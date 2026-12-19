@@ -367,6 +367,20 @@ int koko_ptp_thumbnail(KokoPTP *s, uint32_t handle, const uint8_t **data, unsign
 	return 0;
 }
 
+int koko_ptp_thumbnail_after_info(KokoPTP *s, uint32_t handle, const uint8_t **data, unsigned int *length) {
+	*data = NULL;
+	*length = 0;
+	if (s == NULL || s->runtime == NULL) return PTP_RUNTIME_ERR;
+	int rc = ptp_get_thumbnail(s->runtime, (int)handle);
+	if (rc == PTP_CHECK_CODE) return 0; // no thumbnail
+	if (rc) return rc;
+	unsigned int len = ptp_get_payload_length(s->runtime);
+	if (len < 100) return 0;
+	*data = ptp_get_payload(s->runtime);
+	*length = len;
+	return 0;
+}
+
 int koko_ptp_read_range(KokoPTP *s, uint32_t handle, unsigned int offset, unsigned int length,
 	const uint8_t **data, unsigned int *read) {
 	*data = NULL;

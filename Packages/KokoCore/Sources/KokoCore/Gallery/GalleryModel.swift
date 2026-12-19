@@ -71,6 +71,10 @@ public final class GalleryModel {
     @ObservationIgnored private let thumbnailLimit = 600
     @ObservationIgnored private var metadataCache: [UInt32: PhotoMetadata] = [:]
     @ObservationIgnored private var sectionRebuild: Task<Void, Never>?
+    /// Reconnects after the camera dropped the session while the screen is open.
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectAttempts = 0
+    @ObservationIgnored private var isOpen = false
 
     public init(coordinator: CameraCoordinator, transfers: TransferManager) {
         self.coordinator = coordinator
@@ -84,6 +88,7 @@ public final class GalleryModel {
 
     public func open() async {
         guard session == nil else { return }
+        isOpen = true
         showCachedListing()
         phase = .connecting
         do {
@@ -91,12 +96,16 @@ public final class GalleryModel {
             self.session = session
             listenForEvents()
             try await reload()
+            reconnectAttempts = 0
         } catch {
             phase = .failed(CameraCoordinator.message(for: error))
         }
     }
 
     public func close() {
+        isOpen = false
+        reconnectTask?.cancel()
+        reconnectTask = nil
         loader?.cancel()
         loader = nil
         eventsTask?.cancel()
@@ -186,13 +195,40 @@ public final class GalleryModel {
                     }
                     lastCount = state.objectCount
                 case .disconnected(let error):
-                    self.session = nil
-                    self.phase = .failed(CameraCoordinator.message(for: error))
+                    self.sessionLost(error)
                     return
                 default:
                     break
                 }
             }
+        }
+    }
+
+    /// The camera dropped the session. Stay on cached content and reconnect a
+    /// few times (the phone is usually still on the camera's network, so this
+    /// takes seconds); only then report the failure.
+    private func sessionLost(_ error: Error) {
+        loader?.cancel()
+        loader = nil
+        eventsTask?.cancel()
+        eventsTask = nil
+        if session != nil {
+            session = nil
+            coordinator.releaseWiFi(.gallery)
+        }
+        guard isOpen, reconnectAttempts < 3, reconnectTask == nil else {
+            phase = .failed(CameraCoordinator.message(for: error))
+            return
+        }
+        reconnectAttempts += 1
+        Log.ptp.notice("gallery: session lost (\(error)); reconnect attempt \(self.reconnectAttempts)")
+        phase = .connecting
+        let delay = Duration.seconds(2 * reconnectAttempts)
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled, self.isOpen else { return }
+            self.reconnectTask = nil
+            await self.open()
         }
     }
 
@@ -288,9 +324,16 @@ public final class GalleryModel {
         wanted.removeAll { $0 == handle }
     }
 
+    /// Background info requests are paced: a camera asked for thousands of
+    /// object infos back to back drops the connection (X-S20, ~1000 in 33 s).
+    private static let backgroundGap = Duration.milliseconds(80)
+    private static let backgroundBurst = 200
+    private static let backgroundRest = Duration.seconds(2)
+
     private func startLoader() {
         guard loader == nil, session != nil else { return }
         loader = Task { [weak self] in
+            var backgroundCount = 0
             while let self, !Task.isCancelled, let session = self.session {
                 let handle: UInt32
                 let wantsThumbnail: Bool
@@ -301,10 +344,18 @@ public final class GalleryModel {
                     if self.infos[next] != nil { continue }
                     handle = next
                     wantsThumbnail = false
+                    backgroundCount += 1
+                    try? await Task.sleep(for: backgroundCount % Self.backgroundBurst == 0 ? Self.backgroundRest : Self.backgroundGap)
+                    // Something came on screen while we waited: serve it first.
+                    if !self.wanted.isEmpty {
+                        self.missingInfo.append(next)
+                        continue
+                    }
                 } else {
                     break
                 }
                 do {
+                    var justRead = false
                     if self.infos[handle] == nil {
                         let info = try await session.objectInfo(handle)
                         if info.isFolder {
@@ -314,19 +365,21 @@ public final class GalleryModel {
                         self.infos[handle] = info
                         self.cache?.store(info)
                         self.scheduleSectionRebuild()
+                        justRead = true
                     }
                     if wantsThumbnail, self.thumbnails[handle] == nil, let info = self.infos[handle] {
                         if let cached = self.cache?.thumbnail(for: info) {
                             self.storeThumbnail(cached, for: handle)
-                        } else if let data = try await session.thumbnail(handle) {
+                        } else if let data = try await session.thumbnail(handle, afterInfo: justRead) {
                             self.storeThumbnail(data, for: handle)
                             self.cache?.storeThumbnail(data, for: info)
                         }
                     }
                     self.markChanged(handle)
                 } catch let error as PTPError where error.isConnectionLost {
-                    self.phase = .failed(CameraCoordinator.message(for: error))
-                    break
+                    self.loader = nil
+                    self.sessionLost(error)
+                    return
                 } catch {
                     Log.ptp.debug("gallery item \(handle): \(error)")
                 }

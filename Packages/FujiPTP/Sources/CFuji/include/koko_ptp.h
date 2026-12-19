@@ -142,6 +142,10 @@ int koko_ptp_object_info(KokoPTP *session, uint32_t handle, KokoObjectInfo *out)
 
 /// JPEG thumbnail. `*length` is 0 if the camera has none.
 int koko_ptp_thumbnail(KokoPTP *session, uint32_t handle, const uint8_t **data, unsigned int *length);
+/// Like koko_ptp_thumbnail, for when GetObjectInfo for this handle was the
+/// previous request: newer cameras need it right before GetThumb, and
+/// fuji_get_thumb would send it again.
+int koko_ptp_thumbnail_after_info(KokoPTP *session, uint32_t handle, const uint8_t **data, unsigned int *length);
 
 /// Read `length` bytes of the original file from `offset` (for EXIF headers).
 /// `*data` stays valid until the next call on this session.

@@ -258,11 +258,16 @@ public actor PTPSession {
     }
 
     /// The camera's JPEG thumbnail, or nil if it has none.
-    public func thumbnail(_ objectHandle: UInt32) throws -> Data? {
+    /// Pass `afterInfo` when `objectInfo` for the same handle was the last
+    /// request, to skip the second GetObjectInfo the camera would otherwise get.
+    public func thumbnail(_ objectHandle: UInt32, afterInfo: Bool = false) throws -> Data? {
         let handle = try requireHandle()
         var data: UnsafePointer<UInt8>?
         var length: UInt32 = 0
-        try check(koko_ptp_thumbnail(handle, objectHandle, &data, &length), "thumbnail")
+        let rc = afterInfo
+            ? koko_ptp_thumbnail_after_info(handle, objectHandle, &data, &length)
+            : koko_ptp_thumbnail(handle, objectHandle, &data, &length)
+        try check(rc, "thumbnail")
         guard let data, length > 0 else { return nil }
         return Data(bytes: data, count: Int(length))
     }
