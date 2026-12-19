@@ -270,7 +270,19 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         }
         dataSource.apply(snapshot, animatingDifferences: false)
         refreshHeaders()
+        #if DEBUG
+        // -KokoGallerySelectDemo: open in select mode with a few photos picked (screenshots).
+        if !didSelectDemo, UserDefaults.standard.bool(forKey: "KokoGallerySelectDemo"), let first = sections.first, first.handles.count > 4 {
+            didSelectDemo = true
+            setEditing(true, animated: false)
+            setSelected(first.handles.prefix(4), true)
+        }
+        #endif
     }
+
+    #if DEBUG
+    private var didSelectDemo = false
+    #endif
 
     /// Re-applies the current sections (collapse / expand).
     private func reapply(animated: Bool) {
@@ -309,10 +321,15 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         if let image = images.object(forKey: key) { return image }
         guard let data = model.thumbnails[handle], !decoding.contains(handle) else { return nil }
         decoding.insert(handle)
-        let orientation = model.infos[handle]?.orientation ?? 1
+        let info = model.infos[handle]
+        let orientation = info?.orientation ?? 1
+        let aspect: CGFloat? = info.flatMap { info in
+            let w = CGFloat(info.imageWidth), h = CGFloat(info.imageHeight)
+            return w > 0 && h > 0 ? max(w, h) / min(w, h) : nil
+        }
         let side = 240 * (view.window?.screen.scale ?? 3) / 3
         decodeQueue.addOperation { [weak self] in
-            let image = GalleryCell.decode(data, orientation: orientation, maxSide: side)
+            let image = GalleryCell.decode(data, orientation: orientation, maxSide: side, aspect: aspect)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.decoding.remove(handle)
@@ -343,12 +360,13 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
 
     private func configureHeader(_ view: GalleryHeaderView, section id: String) {
         guard let section = sections.first(where: { $0.id == id }) else { return }
-        let allSelected = !section.handles.isEmpty && section.handles.allSatisfy(selected.contains)
+        let picked = section.handles.lazy.filter(selected.contains).count
+        let state: GalleryHeaderView.Selection = picked == 0 ? .none : (picked == section.handles.count ? .all : .some)
         view.configure(
             title: Self.title(for: section),
             count: section.handles.count,
             collapsed: collapsed.contains(id),
-            selection: isEditing ? (allSelected ? .deselect : .select) : nil,
+            selection: isEditing ? state : nil,
             onToggleCollapse: { [weak self] in self?.toggleCollapse(id) },
             onSelect: { [weak self] in self?.toggleSelection(ofSection: id) }
         )
@@ -381,7 +399,7 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
             )
             let section = NSCollectionLayoutSection(group: group)
             let header = NSCollectionLayoutBoundarySupplementaryItem(
-                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .absolute(44)),
+                layoutSize: .init(widthDimension: .fractionalWidth(1), heightDimension: .estimated(58)),
                 elementKind: UICollectionView.elementKindSectionHeader, alignment: .top
             )
             header.pinToVisibleBounds = true
@@ -524,15 +542,16 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
     }
 }
 
-/// Day header: chevron + date (tap to fold the day), then the count, or
-/// Select / Deselect in edit mode.
+/// Day header: the date in bold with the photo count under it; a chevron on
+/// the right folds the day. In select mode the right side is a round check:
+/// empty, partly filled or filled, tap to pick or clear the whole day.
 final class GalleryHeaderView: UICollectionReusableView {
-    enum Selection { case select, deselect }
+    enum Selection { case none, some, all }
 
-    private let chevron = UIImageView()
     private let titleLabel = UILabel()
     private let countLabel = UILabel()
-    private let selectButton = UIButton(configuration: .plain())
+    private let chevron = UIImageView()
+    private let checkButton = UIButton(type: .system)
     private var onToggleCollapse: (() -> Void)?
     private var onSelect: (() -> Void)?
 
@@ -543,103 +562,146 @@ final class GalleryHeaderView: UICollectionReusableView {
         background.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(background)
 
-        chevron.image = UIImage(systemName: "chevron.down")
-        chevron.preferredSymbolConfiguration = .init(pointSize: 13, weight: .semibold)
-        chevron.tintColor = .secondaryLabel
-        chevron.contentMode = .center
-        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.font = UIFont.preferredFont(forTextStyle: .title3).withWeight(.bold)
         titleLabel.adjustsFontForContentSizeCategory = true
-        countLabel.font = .preferredFont(forTextStyle: .subheadline)
+        countLabel.font = .preferredFont(forTextStyle: .footnote)
         countLabel.textColor = .secondaryLabel
-        selectButton.configuration?.buttonSize = .small
-        selectButton.addAction(UIAction { [weak self] _ in self?.onSelect?() }, for: .primaryActionTriggered)
+        countLabel.adjustsFontForContentSizeCategory = true
+        let labels = UIStackView(arrangedSubviews: [titleLabel, countLabel])
+        labels.axis = .vertical
+        labels.spacing = 1
 
-        let leading = UIStackView(arrangedSubviews: [chevron, titleLabel])
-        leading.spacing = 8
-        leading.alignment = .center
-        let row = UIStackView(arrangedSubviews: [leading, UIView(), countLabel, selectButton])
+        chevron.image = UIImage(systemName: "chevron.down")
+        chevron.preferredSymbolConfiguration = .init(pointSize: 14, weight: .semibold)
+        chevron.tintColor = .tertiaryLabel
+        chevron.contentMode = .center
+        checkButton.addAction(UIAction { [weak self] _ in self?.onSelect?() }, for: .primaryActionTriggered)
+
+        let row = UIStackView(arrangedSubviews: [labels, UIView(), chevron, checkButton])
         row.alignment = .center
-        row.spacing = 8
+        row.spacing = 12
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
         NSLayoutConstraint.activate([
-            chevron.widthAnchor.constraint(equalToConstant: 16),
+            chevron.widthAnchor.constraint(equalToConstant: 24),
+            checkButton.widthAnchor.constraint(equalToConstant: 32),
+            checkButton.heightAnchor.constraint(equalToConstant: 32),
             row.leadingAnchor.constraint(equalTo: layoutMarginsGuide.leadingAnchor),
             row.trailingAnchor.constraint(equalTo: layoutMarginsGuide.trailingAnchor),
-            row.topAnchor.constraint(equalTo: topAnchor),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
         ])
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
-        isAccessibilityElement = false
-        leading.isAccessibilityElement = true
-        leading.accessibilityTraits = .button
+        labels.isAccessibilityElement = true
+        labels.accessibilityTraits = .button
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
-        // Taps on the Select button are handled by the button.
-        if selectButton.isHidden == false, selectButton.bounds.contains(gesture.location(in: selectButton)) { return }
+        if !checkButton.isHidden, checkButton.bounds.insetBy(dx: -8, dy: -8).contains(gesture.location(in: checkButton)) { return }
         onToggleCollapse?()
     }
 
     func configure(title: String, count: Int, collapsed: Bool, selection: Selection?,
                    onToggleCollapse: @escaping () -> Void, onSelect: @escaping () -> Void) {
         titleLabel.text = title
-        countLabel.text = "\(count)"
+        countLabel.text = String(localized: "\(count) items")
         chevron.transform = collapsed ? CGAffineTransform(rotationAngle: -.pi / 2) : .identity
-        selectButton.isHidden = selection == nil
-        selectButton.configuration?.title = selection == .deselect ? String(localized: "Deselect") : String(localized: "Select")
+        if let selection {
+            checkButton.isHidden = false
+            chevron.isHidden = true
+            let (symbol, color): (String, UIColor) = switch selection {
+            case .none: ("circle", .tertiaryLabel)
+            case .some: ("minus.circle.fill", .tintColor)
+            case .all: ("checkmark.circle.fill", .tintColor)
+            }
+            checkButton.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)), for: .normal)
+            checkButton.tintColor = color
+            checkButton.accessibilityLabel = selection == .all ? String(localized: "Deselect this day") : String(localized: "Select this day")
+        } else {
+            checkButton.isHidden = true
+            chevron.isHidden = false
+        }
         self.onToggleCollapse = onToggleCollapse
         self.onSelect = onSelect
         let state = collapsed ? String(localized: "collapsed") : String(localized: "expanded")
-        (chevron.superview as? UIStackView)?.accessibilityLabel = "\(title), \(count), \(state)"
+        (titleLabel.superview as? UIStackView)?.accessibilityLabel = "\(title), \(countLabel.text ?? ""), \(state)"
     }
 }
 
-/// Grid cell: thumbnail plus small badges (video, RAW, downloaded, queued).
+/// Grid cell: thumbnail, a soft scrim with RAW / video / on-iPhone badges, and
+/// in select mode a round check (hollow, filled when picked).
 final class GalleryCell: UICollectionViewCell {
     private let imageView = UIImageView()
+    private let scrim = CAGradientLayer()
     private let badges = UIStackView()
-    private let checkmark = UIImageView(image: UIImage(systemName: "checkmark.circle.fill"))
+    private let status = UIImageView()
+    private let check = UIImageView()
+    private let dim = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentView.backgroundColor = .secondarySystemBackground
+        contentView.clipsToBounds = true
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         imageView.frame = contentView.bounds
         imageView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         contentView.addSubview(imageView)
 
+        scrim.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.45).cgColor]
+        scrim.locations = [0.55, 1]
+        contentView.layer.addSublayer(scrim)
+
+        dim.backgroundColor = UIColor.white.withAlphaComponent(0.25)
+        dim.frame = contentView.bounds
+        dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dim.isHidden = true
+        contentView.addSubview(dim)
+
         badges.axis = .horizontal
         badges.spacing = 4
+        badges.alignment = .center
         badges.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(badges)
 
-        checkmark.tintColor = .tintColor
-        checkmark.backgroundColor = .white
-        checkmark.layer.cornerRadius = 11
-        checkmark.clipsToBounds = true
-        checkmark.translatesAutoresizingMaskIntoConstraints = false
-        checkmark.isHidden = true
-        contentView.addSubview(checkmark)
+        status.tintColor = .white
+        status.preferredSymbolConfiguration = .init(pointSize: 11, weight: .semibold)
+        status.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(status)
+
+        check.translatesAutoresizingMaskIntoConstraints = false
+        check.preferredSymbolConfiguration = .init(pointSize: 21, weight: .regular)
+        check.layer.shadowColor = UIColor.black.cgColor
+        check.layer.shadowOpacity = 0.35
+        check.layer.shadowRadius = 2
+        check.layer.shadowOffset = .zero
+        contentView.addSubview(check)
 
         NSLayoutConstraint.activate([
-            badges.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
+            badges.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 5),
             badges.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            checkmark.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            checkmark.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
-            checkmark.widthAnchor.constraint(equalToConstant: 22),
-            checkmark.heightAnchor.constraint(equalToConstant: 22),
+            status.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
+            status.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
+            check.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -5),
+            check.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    /// `selected` is nil outside edit mode.
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        scrim.frame = contentView.bounds
+        CATransaction.commit()
+    }
+
+    /// `selected` is nil outside select mode.
     func configure(image: UIImage?, info: PTPObjectInfo?, imported: Bool, queued: Bool, selected: Bool?) {
         if let image {
             imageView.image = image
@@ -650,25 +712,61 @@ final class GalleryCell: UICollectionViewCell {
             imageView.tintColor = .tertiaryLabel
             imageView.contentMode = .center
         }
+
         badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if let info {
             if info.isVideo { badges.addArrangedSubview(Self.badge("video.fill")) }
             if info.isRAW { badges.addArrangedSubview(Self.label("RAW")) }
             accessibilityLabel = info.filename
         }
-        if imported { badges.addArrangedSubview(Self.badge("checkmark.circle.fill")) }
-        else if queued { badges.addArrangedSubview(Self.badge("arrow.down.circle.fill")) }
+        scrim.isHidden = badges.arrangedSubviews.isEmpty && selected == nil
 
-        let isOn = selected == true
-        checkmark.isHidden = !isOn
-        imageView.alpha = isOn ? 0.7 : 1
-        accessibilityTraits = isOn ? [.button, .selected] : .button
+        // On this phone already (or on its way): top right, out of the check's way.
+        if imported {
+            status.image = UIImage(systemName: "iphone")
+            status.isHidden = false
+            accessibilityValue = String(localized: "On iPhone")
+        } else if queued {
+            status.image = UIImage(systemName: "arrow.down.circle")
+            status.isHidden = false
+            accessibilityValue = String(localized: "Downloading")
+        } else {
+            status.isHidden = true
+            accessibilityValue = nil
+        }
+        status.layer.shadowColor = UIColor.black.cgColor
+        status.layer.shadowOpacity = 0.6
+        status.layer.shadowRadius = 2
+        status.layer.shadowOffset = .zero
+
+        switch selected {
+        case nil:
+            check.isHidden = true
+            dim.isHidden = true
+            accessibilityTraits = .button
+        case false?:
+            check.isHidden = false
+            check.image = UIImage(systemName: "circle")
+            check.tintColor = .white
+            check.backgroundColor = .clear
+            dim.isHidden = true
+            accessibilityTraits = .button
+        case true?:
+            check.isHidden = false
+            check.image = UIImage(systemName: "checkmark.circle.fill")
+            check.tintColor = .tintColor
+            check.backgroundColor = .white
+            check.layer.cornerRadius = 10
+            dim.isHidden = false
+            accessibilityTraits = [.button, .selected]
+        }
     }
 
-    /// Decodes a camera thumbnail into a display-ready image. Runs off the main thread.
     /// ImageIO decodes straight to the target size (subsampling large JPEGs),
-    /// so even a full-size image used as a thumbnail stays cheap.
-    nonisolated static func decode(_ data: Data, orientation: Int, maxSide: CGFloat) -> UIImage? {
+    /// so even a full-size image used as a thumbnail stays cheap. Fuji
+    /// thumbnails are 4:3 with black bands for 3:2 photos: `aspect` (the
+    /// photo's long/short side ratio) crops them away.
+    nonisolated static func decode(_ data: Data, orientation: Int, maxSide: CGFloat, aspect: CGFloat?) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -676,8 +774,51 @@ final class GalleryCell: UICollectionViewCell {
             kCGImageSourceCreateThumbnailWithTransform: false,   // orientation comes from the camera's object info
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        guard var cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        if let target = aspect ?? (hasBlackBands(cgImage) ? 1.5 : nil), let cropped = cropBands(cgImage, toAspect: target) {
+            cgImage = cropped
+        }
         return oriented(UIImage(cgImage: cgImage), orientation)
+    }
+
+    /// A 4:3 thumbnail whose top and bottom rows are black: a 3:2 photo
+    /// letterboxed by the camera (used when the photo's size is unknown).
+    nonisolated private static func hasBlackBands(_ image: CGImage) -> Bool {
+        let w = image.width, h = image.height
+        guard w > h, abs(CGFloat(w) / CGFloat(h) - 4.0 / 3.0) < 0.05 else { return false }
+        let side = 24, rows = 18
+        var pixels = [UInt8](repeating: 0, count: side * rows * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: side, height: rows, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.interpolationQuality = .low
+            context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: rows))
+            return true
+        }
+        guard drawn else { return false }
+        func rowIsBlack(_ row: Int) -> Bool {
+            (0..<side).allSatisfy { x in
+                let i = (row * side + x) * 4
+                return Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2]) < 36
+            }
+        }
+        return rowIsBlack(0) && rowIsBlack(rows - 1)
+    }
+
+    nonisolated private static func cropBands(_ image: CGImage, toAspect aspect: CGFloat) -> CGImage? {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        let landscape = w >= h
+        let current = landscape ? w / h : h / w
+        guard abs(current - aspect) / aspect > 0.03 else { return nil }
+        var rect = CGRect(x: 0, y: 0, width: w, height: h)
+        if landscape {
+            if current < aspect { rect.size.height = (w / aspect).rounded(); rect.origin.y = ((h - rect.height) / 2).rounded() }
+            else { rect.size.width = (h * aspect).rounded(); rect.origin.x = ((w - rect.width) / 2).rounded() }
+        } else {
+            if current < aspect { rect.size.width = (h / aspect).rounded(); rect.origin.x = ((w - rect.width) / 2).rounded() }
+            else { rect.size.height = (w * aspect).rounded(); rect.origin.y = ((h - rect.height) / 2).rounded() }
+        }
+        return image.cropping(to: rect)
     }
 
     nonisolated private static func oriented(_ image: UIImage, _ orientation: Int) -> UIImage {
@@ -694,10 +835,7 @@ final class GalleryCell: UICollectionViewCell {
     private static func badge(_ symbol: String) -> UIView {
         let view = UIImageView(image: UIImage(systemName: symbol))
         view.tintColor = .white
-        view.preferredSymbolConfiguration = .init(pointSize: 12, weight: .semibold)
-        view.layer.shadowOpacity = 0.6
-        view.layer.shadowRadius = 2
-        view.layer.shadowOffset = .zero
+        view.preferredSymbolConfiguration = .init(pointSize: 11, weight: .semibold)
         return view
     }
 
@@ -706,9 +844,6 @@ final class GalleryCell: UICollectionViewCell {
         label.text = text
         label.font = .systemFont(ofSize: 10, weight: .bold)
         label.textColor = .white
-        label.layer.shadowOpacity = 0.6
-        label.layer.shadowRadius = 2
-        label.layer.shadowOffset = .zero
         return label
     }
 }
