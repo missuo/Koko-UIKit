@@ -68,6 +68,23 @@ public actor GATTClient {
 
     public func has(_ uuid: CBUUID) -> Bool { characteristics[uuid] != nil }
 
+    /// "svc8[chr8 chr8 …] …" with the first 8 hex digits of each UUID, for logs.
+    public func serviceSummary() -> String {
+        func short(_ uuid: CBUUID) -> String { String(uuid.uuidString.prefix(8)).lowercased() }
+        return (peripheral.services ?? []).map { service in
+            let chars = (service.characteristics ?? []).map { c in
+                var flags = ""
+                if c.properties.contains(.read) { flags += "r" }
+                if c.properties.contains(.write) { flags += "w" }
+                if c.properties.contains(.writeWithoutResponse) { flags += "W" }
+                if c.properties.contains(.notify) { flags += "n" }
+                if c.properties.contains(.indicate) { flags += "i" }
+                return "\(short(c.uuid)):\(flags)"
+            }
+            return "\(short(service.uuid))[\(chars.joined(separator: " "))]"
+        }.joined(separator: " ")
+    }
+
     public func canNotify(_ uuid: CBUUID) -> Bool {
         guard let c = characteristics[uuid] else { return false }
         return c.properties.contains(.notify) || c.properties.contains(.indicate)

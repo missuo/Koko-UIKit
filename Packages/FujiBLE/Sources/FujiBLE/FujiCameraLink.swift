@@ -111,6 +111,7 @@ public actor FujiCameraLink {
     private func handshake(clientName: String, syncInterval: UInt16, progress: (@Sendable (HandshakeStep) -> Void)?) async throws {
         progress?(.discoveringServices)
         try await client.discover()
+        log?("services: \(await client.serviceSummary())")
         // Listen before subscribing so the first request is not missed.
         startPump()
 
@@ -135,12 +136,15 @@ public actor FujiCameraLink {
         guard let ack = FujiAdvertisement.secureAck(forStatus: status) else {
             throw BLEError.handshake("unexpected status \(status.hex)")
         }
+        log?("→ write status ack \(ack.hex)")
         try await client.write(ack, to: FujiGATT.SecurePair.status)
 
         progress?(.identifying)
+        log?("→ write identity \"\(clientName)\"")
         try await client.write(Data(clientName.utf8), to: FujiGATT.Pair.identity)
 
         progress?(.subscribing)
+        log?("→ subscribe")
         let required: [CBUUID] = [
             FujiGATT.Config.indication1, FujiGATT.Config.indication2,
             FujiGATT.Config.notification1, FujiGATT.Config.geotagRequest,
@@ -150,11 +154,15 @@ public actor FujiCameraLink {
             FujiGATT.Config.notification6, FujiGATT.NotX.notification7, FujiGATT.NotX.notification8,
             FujiGATT.NotX.notification9, FujiGATT.NotX.notification10,
         ]
-        for uuid in required { try await client.setNotify(true, for: uuid) }
+        for uuid in required {
+            log?("→ subscribe \(uuid.uuidString)")
+            try await client.setNotify(true, for: uuid)
+        }
         for uuid in optional { await subscribeIfPossible(uuid) }
         try await client.setNotify(true, for: FujiGATT.NotX.geotagSyncInterval)
 
         progress?(.configuring)
+        log?("→ write geotag sync interval \(syncInterval)s")
         try await client.write(FujiPackets.geotagSyncInterval(seconds: syncInterval), to: FujiGATT.NotX.geotagSyncInterval)
     }
 

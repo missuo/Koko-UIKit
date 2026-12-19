@@ -96,11 +96,14 @@ public final class PairingModel {
         pairTask = Task { [weak self] in
             guard let self else { return }
             let pairing = FujiPairing(discovered.advertisement)
+            Log.ble.info("pairing \(discovered.name) variant=\(pairing.variant.rawValue) rssi=\(discovered.rssi)")
+            var handshaking = false
             do {
                 let client = try await withTimeout(.seconds(20)) { [central] in
                     try await central.connect(discovered.id)
                 }
                 self.phase = .handshaking(.discoveringServices)
+                handshaking = true
                 let link = try await FujiCameraLink.establish(
                     client: client,
                     pairing: pairing,
@@ -124,7 +127,13 @@ public final class PairingModel {
             } catch {
                 await self.central.disconnect(discovered.id)
                 Log.ble.error("pairing failed: \(error)")
-                self.phase = .failed(CameraCoordinator.message(for: error))
+                if handshaking, case BLEError.disconnected = error {
+                    // Typical cause: iOS still holds keys from an earlier pairing that
+                    // the camera dropped when it re-entered pairing registration.
+                    self.phase = .failed(String(localized: "The camera closed the connection. Open iOS Settings › Bluetooth, tap ⓘ next to the camera and choose Forget This Device. Then delete the phone from the camera's pairing list, start Pairing Registration again and retry."))
+                } else {
+                    self.phase = .failed(CameraCoordinator.message(for: error))
+                }
             }
         }
     }
