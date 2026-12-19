@@ -1,0 +1,14 @@
+Koko includes or is derived from the following open-source work.
+
+libfuji — https://github.com/petabyt/libfuji
+  MIT License. Vendored in Packages/FujiPTP/Sources/CFuji/vendor/libfuji (see LICENSE there).
+
+libpict — https://github.com/petabyt/camlib
+  Apache License 2.0. Vendored in Packages/FujiPTP/Sources/CFuji/vendor/libpict (see LICENSE there).
+
+furble — https://github.com/gkoh/furble
+  MIT License. The Fujifilm BLE protocol in Packages/FujiBLE (pairing, geotag, shutter)
+  follows furble's reverse-engineered description.
+
+vcam — https://github.com/petabyt/vcam
+  Used only as a development tool (Tools/vcam); not shipped in the app.

@@ -1,0 +1,95 @@
+name: Koko
+options:
+  bundleIdPrefix: sb.moe
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: NCFNX3LJ83
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+packages:
+  KokoShared:
+    path: Packages/KokoShared
+  FujiBLE:
+    path: Packages/FujiBLE
+  FujiPTP:
+    path: Packages/FujiPTP
+  KokoCore:
+    path: Packages/KokoCore
+targets:
+  Koko:
+    type: application
+    platform: iOS
+    sources:
+      - App
+    dependencies:
+      - package: KokoCore
+      - package: KokoShared
+      - package: FujiPTP
+      - target: KokoActivity
+    entitlements:
+      path: App/Koko.entitlements
+      properties:
+        com.apple.developer.networking.HotspotConfiguration: true
+        com.apple.developer.networking.wifi-info: true
+        # com.apple.developer.networking.multicast: true  # add once Apple approves it (F13 only)
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Koko
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes: [bluetooth-central, location]
+        NSSupportsLiveActivities: true
+        NSBluetoothAlwaysUsageDescription: Koko connects to your Fujifilm camera over Bluetooth to send it your location and control it.
+        NSLocationWhenInUseUsageDescription: Koko sends your location to the camera so your photos are geotagged.
+        NSLocationAlwaysAndWhenInUseUsageDescription: Koko keeps geotagging while it runs in the background, so photos taken with the phone in your pocket still get a location.
+        NSLocalNetworkUsageDescription: Koko talks to your camera over its Wi-Fi network to browse and download photos.
+        NSPhotoLibraryAddUsageDescription: Koko saves photos downloaded from your camera to your library.
+        CFBundleURLTypes:
+          - CFBundleURLName: sb.moe.koko
+            CFBundleURLSchemes: [koko]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sb.moe.koko
+  KokoActivity:
+    type: app-extension
+    platform: iOS
+    sources:
+      - KokoActivity
+    dependencies:
+      - package: KokoShared
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    info:
+      path: KokoActivity/Info.plist
+      properties:
+        CFBundleDisplayName: Koko
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: sb.moe.koko.activity
+schemes:
+  Koko:
+    build:
+      targets:
+        Koko: all
+    run:
+      config: Debug
+    test:
+      config: Debug

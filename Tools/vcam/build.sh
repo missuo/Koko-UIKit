@@ -1,0 +1,57 @@
+#!/bin/bash
+# Build vcam's TCP backend on macOS (upstream only builds on Linux).
+# The USB (vhci/gadgetfs) and Wi-Fi access-point backends are stubbed out.
+#
+# Usage: Tools/vcam/build.sh        -> Tools/vcam/.build/vcam
+# Needs: brew install libexif jpeg-turbo
+set -euo pipefail
+
+VCAM_REPO="https://github.com/petabyt/vcam"
+VCAM_COMMIT="86ae795959d44ac88017e05b109d39c717583170"
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+BUILD="$HERE/.build"
+SRC="$BUILD/src"
+OBJ="$BUILD/obj"
+BREW="$(brew --prefix)"
+
+if [ ! -d "$SRC/.git" ]; then
+  git clone --quiet "$VCAM_REPO" "$SRC"
+fi
+git -C "$SRC" fetch --quiet origin "$VCAM_COMMIT" 2>/dev/null || true
+git -C "$SRC" checkout --quiet "$VCAM_COMMIT"
+
+rm -rf "$OBJ" && mkdir -p "$OBJ"
+cd "$SRC"
+
+SOURCES=(
+  src/liveview.c src/log.c src/vcamera.c src/pack.c src/packet.c src/ops.c src/ptpip.c
+  src/data.c src/props.c src/socket.c
+  src/fuji/fuji.c src/fuji/strict-properties.c src/fuji/server.c src/fuji/fs.c src/fuji/ssdp.c
+  src/canon/canon.c src/canon/objects.c src/canon/props.c src/canon/ssdp.c
+  src/nikon/nikon.c src/nikon/ops.c src/nikon/props.c
+  src/sony/sony.c src/sony/ops.c src/sony/props.c
+  src/canon/models/*.c src/nikon/models/*.c src/sony/models/*.c
+  src/main.c
+  "$HERE/shims/mac_stubs.c"
+)
+
+for f in "${SOURCES[@]}"; do
+  out="$OBJ/$(echo "$f" | tr '/' '_').o"
+  xcrun clang -c -std=gnu11 -w \
+    -include sys/time.h -include "$HERE/shims/mac_compat.h" \
+    -DPWD="\"$SRC\"" \
+    -I"$HERE/shims" -I. -Isrc -Isrc/usb -Isrc/fuji -Isrc/canon -Isrc/nikon -Isrc/sony \
+    -I"$BREW/include" -I"$BREW/opt/jpeg-turbo/include" \
+    "$f" -o "$out"
+done
+
+xcrun clang -o "$BUILD/vcam" "$OBJ"/*.o \
+  -L"$BREW/lib" -L"$BREW/opt/jpeg-turbo/lib" -lexif -ljpeg
+
+# A small virtual SD card so the gallery isn't empty.
+CARD="$SRC/bin/card/DCIM/100_FUJI"
+mkdir -p "$CARD"
+for n in 1 2 3; do cp -f "$SRC/bin/test.jpg" "$CARD/DSCF000$n.JPG"; done
+
+echo "Built $BUILD/vcam"
