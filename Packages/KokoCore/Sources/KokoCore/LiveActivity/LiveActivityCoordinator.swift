@@ -72,8 +72,19 @@ public final class LiveActivityCoordinator {
         planSink.yield(plan())
     }
 
+    /// End every Koko activity right now. Used when the app is terminated, so
+    /// nothing is left on the Lock Screen / Dynamic Island for a dead app.
+    public nonisolated static func endAllActivities() async {
+        #if canImport(ActivityKit) && os(iOS)
+        for activity in Activity<CameraActivityAttributes>.activities {
+            await activity.end(nil, dismissalPolicy: .immediate)
+        }
+        #endif
+    }
+
     func plan() -> ActivityPlan? {
-        guard settings.liveActivityEnabled, let camera = coordinator.camera, camera.usesBluetooth else { return nil }
+        guard settings.liveActivityEnabled, !coordinator.isStoppedByUser,
+              let camera = coordinator.camera, camera.usesBluetooth else { return nil }
         let connected = coordinator.blePhase == .ready
         if !connected && !transfers.isRunning {
             guard let lost = coordinator.lastDisconnectAt, Date.now.timeIntervalSince(lost) < lingerAfterDisconnect else { return nil }
@@ -199,15 +210,19 @@ private actor ActivityApplier {
         lastState = nil
     }
 
+    /// Ends ours and any orphan left by an earlier run of the app.
     private func end() async {
         dismissalWatch?.cancel()
         dismissalWatch = nil
-        guard let activity else { return }
-        self.activity = nil
+        activity = nil
         lastState = nil
-        nonisolated(unsafe) let target = activity
-        await target.end(nil, dismissalPolicy: .immediate)
-        Log.activity.info("Live Activity ended")
+        let all = Activity<CameraActivityAttributes>.activities
+        guard !all.isEmpty else { return }
+        for activity in all {
+            nonisolated(unsafe) let target = activity
+            await target.end(nil, dismissalPolicy: .immediate)
+        }
+        Log.activity.info("Live Activity ended (\(all.count))")
     }
     #endif
 }

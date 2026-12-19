@@ -367,6 +367,38 @@ int koko_ptp_thumbnail(KokoPTP *s, uint32_t handle, const uint8_t **data, unsign
 	return 0;
 }
 
+int koko_ptp_read_range(KokoPTP *s, uint32_t handle, unsigned int offset, unsigned int length,
+	const uint8_t **data, unsigned int *read) {
+	*data = NULL;
+	*read = 0;
+	if (s == NULL || s->runtime == NULL) return PTP_RUNTIME_ERR;
+	struct PtpRuntime *r = s->runtime;
+	fujipriv_t *f = r->priv;
+	// Same preparation as fuji_download_file_ex, asking for the original file.
+	if (f->transport == FUJI_FEATURE_WIRELESS_COMM) {
+		int rc = fuji_get_events(r);
+		if (rc) return rc;
+		r->wait_for_response = 3;
+		ptp_set_prop_value16(r, PTP_DPC_FUJI_EnableCorrectFileSize_D227, 1);
+	} else if (f->transport == FUJI_FEATURE_XAPP_WIRELESS_COMM) {
+		ptp_set_prop_value16(r, PTP_DPC_FUJI_CompressSmall_D226, 2);
+	}
+	ptp_mutex_lock(r);
+	struct PtpObjectInfo oi;
+	int rc = ptp_get_object_info(r, handle, &oi);
+	if (rc) goto end;
+	if (offset >= oi.compressed_size) { rc = 0; goto end; }
+	if (length > oi.compressed_size - offset) length = oi.compressed_size - offset;
+	if (length > FUJI_MAX_PARTIAL_OBJECT) length = FUJI_MAX_PARTIAL_OBJECT;
+	rc = ptp_get_partial_object(r, handle, offset, length);
+	if (rc) goto end;
+	*data = ptp_get_payload(r);
+	*read = ptp_get_payload_length(r);
+end:
+	ptp_mutex_unlock(r);
+	return rc;
+}
+
 struct DownloadContext {
 	KokoChunkHandler handler;
 	void *context;

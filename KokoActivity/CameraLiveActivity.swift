@@ -1,4 +1,5 @@
 import ActivityKit
+import AppIntents
 import KokoShared
 import SwiftUI
 import WidgetKit
@@ -25,9 +26,13 @@ struct CameraLiveActivity: Widget {
                         .font(.title3)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    DetailLine(state: state, isStale: context.isStale)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    HStack {
+                        DetailLine(state: state, isStale: context.isStale)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 8)
+                        StopButton()
+                    }
                 }
             } compactLeading: {
                 PhaseIcon(phase: state.phase, isStale: context.isStale)
@@ -64,8 +69,25 @@ private struct LockScreenView: View {
                 }
             }
             Spacer(minLength: 0)
+            StopButton()
         }
         .padding()
+    }
+}
+
+/// Disconnects and stops location until Koko is opened again.
+private struct StopButton: View {
+    var body: some View {
+        Button(intent: StopKokoIntent()) {
+            Label("Stop", systemImage: "stop.fill")
+                .labelStyle(.iconOnly)
+                .font(.body.weight(.semibold))
+                .frame(width: 36, height: 36)
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .tint(.secondary)
+        .accessibilityLabel("Stop Koko")
     }
 }
 

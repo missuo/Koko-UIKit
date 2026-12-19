@@ -90,10 +90,30 @@ public final class CameraCoordinator {
             return
         }
         deactivate()
+        isStoppedByUser = false
         self.camera = camera
         store.setActive(camera.id)
         guard camera.usesBluetooth else { return }
         bleTask = Task { [weak self] in await self?.runBluetooth(cameraID: camera.id) }
+    }
+
+    /// Set by the Live Activity's Stop button: Bluetooth and location stay off
+    /// until the app comes to the foreground again.
+    public private(set) var isStoppedByUser = false
+
+    public func stopUntilForeground() {
+        guard let camera else { return }
+        Log.ble.notice("stopped from the Live Activity")
+        deactivate()
+        self.camera = camera
+        isStoppedByUser = true
+    }
+
+    public func resumeIfStopped() {
+        guard isStoppedByUser, let camera else { return }
+        isStoppedByUser = false
+        Log.ble.notice("resuming after stop")
+        activate(camera)
     }
 
     /// Take over a link the pairing flow just established.
@@ -297,7 +317,9 @@ public final class CameraCoordinator {
         guard wifiHolders.isEmpty, session != nil else { return }
         idleCloseTask?.cancel()
         idleCloseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
+            // Re-opening costs a Bluetooth trigger plus a join (~15 s), so keep the
+            // session around between screens. Event polling keeps it alive.
+            try? await Task.sleep(for: .seconds(180))
             guard !Task.isCancelled, let self, self.wifiHolders.isEmpty else { return }
             await self.closeWiFi(reason: "idle")
         }
@@ -308,6 +330,11 @@ public final class CameraCoordinator {
         let transport: PTPTransport
         var credentials = camera.wifi
         do {
+            // Fast path: still on the camera's network from a moment ago.
+            if link != nil, let ssid = credentials?.ssid, await WiFiJoiner.currentSSID() == ssid,
+               let session = try? await reuseCameraNetwork(ssid: ssid) {
+                return session
+            }
             if let link {
                 wifiPhase = .preparing
                 credentials = try await link.prepareWiFi()
@@ -340,6 +367,30 @@ public final class CameraCoordinator {
 
             wifiPhase = .connecting
             let session = try await connectPTP(transport: transport, interface: interface)
+            return try await adopt(session, camera: camera)
+        } catch {
+            Log.wifi.error("Wi-Fi session failed: \(error)")
+            wifiPhase = .failed(Self.message(for: error))
+            joinedSSID = nil
+            throw error
+        }
+    }
+
+    private func reuseCameraNetwork(ssid: String) async throws -> PTPSession {
+        guard let camera else { throw WiFiJoinError.notJoined(ssid) }
+        Log.wifi.info("still on \(ssid); connecting without a Bluetooth trigger")
+        wifiPhase = .connecting
+        var interface: UInt32?
+        #if os(iOS) && !targetEnvironment(simulator)
+        interface = try? await WiFiJoiner.wifiInterfaceIndex(timeout: .seconds(3))
+        #endif
+        let session = try await connectPTP(transport: .bluetoothHandoff, interface: interface, within: .seconds(4))
+        joinedSSID = ssid
+        return try await adopt(session, camera: camera)
+    }
+
+    private func adopt(_ session: PTPSession, camera: PairedCamera) async throws -> PTPSession {
+        do {
             self.session = session
             let state = try await session.state
             sessionState = state
@@ -350,12 +401,8 @@ public final class CameraCoordinator {
             await session.startEventPolling()
             return session
         } catch {
-            Log.wifi.error("Wi-Fi session failed: \(error)")
-            wifiPhase = .failed(Self.message(for: error))
-            if let ssid = joinedSSID {
-                WiFiJoiner.leave(ssid: ssid)
-                joinedSSID = nil
-            }
+            self.session = nil
+            await session.close()
             throw error
         }
     }
@@ -363,8 +410,8 @@ public final class CameraCoordinator {
     /// The camera's PTP server can start after its access point, and iOS blocks
     /// local connections until the Local Network prompt is answered: retry
     /// "no device" failures for a while.
-    private func connectPTP(transport: PTPTransport, interface: UInt32?) async throws -> PTPSession {
-        let deadline = ContinuousClock.now + .seconds(20)
+    private func connectPTP(transport: PTPTransport, interface: UInt32?, within window: Duration = .seconds(20)) async throws -> PTPSession {
+        let deadline = ContinuousClock.now + window
         var attempt = 0
         while true {
             attempt += 1
@@ -419,10 +466,9 @@ public final class CameraCoordinator {
             Log.wifi.info("PTP session closed (\(reason))")
         }
         sessionState = nil
-        if let ssid = joinedSSID {
-            WiFiJoiner.leave(ssid: ssid)
-            joinedSSID = nil
-        }
+        // Keep the saved network: removing it makes iOS ask "Join …?" every
+        // time. The camera turns its access point off when the session ends.
+        joinedSSID = nil
         wifiPhase = failure.map { .failed(Self.message(for: $0)) } ?? .off
     }
 

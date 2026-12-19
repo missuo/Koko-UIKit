@@ -62,6 +62,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {
+        AppEnvironment.shared.coordinator.resumeIfStopped()
         AppEnvironment.shared.liveActivity.setForeground(true)
     }
 

@@ -267,6 +267,16 @@ public actor PTPSession {
         return Data(bytes: data, count: Int(length))
     }
 
+    /// Bytes of the original file, e.g. its header for EXIF.
+    public func readRange(_ objectHandle: UInt32, offset: UInt32 = 0, length: UInt32) throws -> Data {
+        let handle = try requireHandle()
+        var data: UnsafePointer<UInt8>?
+        var read: UInt32 = 0
+        try check(koko_ptp_read_range(handle, objectHandle, offset, length, &data, &read), "read range")
+        guard let data, read > 0 else { return Data() }
+        return Data(bytes: data, count: Int(read))
+    }
+
     /// Download an object into `fileURL` (created or truncated). Cancelling the
     /// task stops the transfer at the next chunk.
     public func download(

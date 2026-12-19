@@ -143,6 +143,11 @@ int koko_ptp_object_info(KokoPTP *session, uint32_t handle, KokoObjectInfo *out)
 /// JPEG thumbnail. `*length` is 0 if the camera has none.
 int koko_ptp_thumbnail(KokoPTP *session, uint32_t handle, const uint8_t **data, unsigned int *length);
 
+/// Read `length` bytes of the original file from `offset` (for EXIF headers).
+/// `*data` stays valid until the next call on this session.
+int koko_ptp_read_range(KokoPTP *session, uint32_t handle, unsigned int offset, unsigned int length,
+	const uint8_t **data, unsigned int *read);
+
 /// Receives consecutive chunks. Return nonzero to cancel.
 typedef int (*KokoChunkHandler)(void *context, const uint8_t *data, unsigned int length, unsigned int offset, unsigned int total);
 

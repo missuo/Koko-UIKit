@@ -46,18 +46,11 @@ final class PhotoViewerViewController: UIPageViewController, UIPageViewControlle
     }
 
     private func showInfo() {
-        let handle = handles[currentIndex]
-        guard let info = model.infos[handle] else { return }
-        var lines = [info.filename, StatusText.bytes(info.size)]
-        if info.imageWidth > 0 { lines.append("\(info.imageWidth) × \(info.imageHeight)") }
-        if let date = info.captureDate, let value = Calendar.current.date(from: date) {
-            lines.append(value.formatted(date: .abbreviated, time: .standard))
-        }
-        if model.isImported(handle) { lines.append(String(localized: "Already downloaded")) }
-        let alert = UIAlertController(title: String(localized: "Info"), message: lines.joined(separator: "\n"), preferredStyle: .actionSheet)
-        alert.addAction(UIAlertAction(title: String(localized: "Done"), style: .cancel))
-        alert.popoverPresentationController?.barButtonItem = navigationItem.rightBarButtonItems?.last
-        present(alert, animated: true)
+        let info = PhotoInfoViewController(model: model, handle: handles[currentIndex])
+        let navigation = UINavigationController(rootViewController: info)
+        navigation.sheetPresentationController?.detents = [.medium(), .large()]
+        navigation.sheetPresentationController?.prefersGrabberVisible = true
+        present(navigation, animated: true)
     }
 
     func pageViewController(_ pageViewController: UIPageViewController, viewControllerBefore viewController: UIViewController) -> UIViewController? {
