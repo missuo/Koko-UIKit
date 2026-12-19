@@ -17,7 +17,7 @@ fujipriv_t *fuji_get(struct PtpRuntime *r) {
 
 int fuji_reset_ptp(struct PtpRuntime *r) {
 	ptp_reset(r);
-	if (r->priv == NULL) free(r->priv);
+	if (r->priv != NULL) free(r->priv);
 	r->priv = calloc(1, sizeof(struct PtpUserPriv));
 	r->connection_type = PTP_IP_USB;
 	r->response_wait_default = 3; // Fuji cams are slow!
@@ -183,6 +183,7 @@ int fuji_get_events(struct PtpRuntime *r) {
 		ptp_read_u16(&ev->events[i].code, &code);
 		ptp_read_u32(&ev->events[i].value, &value);
 		ptp_verbose_log(r, "%X changed to %X\n", code, value);
+		app_on_event(r, code, value); // koko: report every property change to the host
 	}
 
 	for (int i = 0; i < ev->length; i++) {
@@ -212,7 +213,7 @@ int fuji_get_events(struct PtpRuntime *r) {
 				for (int y = 0; y < (int)a->length; y++) {
 					// oi.filename will always be DSCF0001.JPG
 					// TODO: Rewrite filename to be indexed
-					rc = app_queue_file_for_download(r, (int)a->data[i]);
+					rc = app_queue_file_for_download(r, (int)a->data[y]);
 					if (rc) { ptp_mutex_unlock(r); return rc; }
 				}
 
@@ -530,6 +531,7 @@ int fuji_setup(struct PtpRuntime *r, const char *client_name) {
 	if (fuji->camera_state == FUJI_WAIT_FOR_ACCESS || fuji->camera_state == -1) {
 		app_print(r, "Press OK to allow access.");
 		while (fuji->camera_state == FUJI_WAIT_FOR_ACCESS  || fuji->camera_state == -1) {
+			if (app_check_thread_cancel(r)) return PTP_CANCELLED; // koko: cancellable wait
 			rc = fuji_get_events(r);
 			if (rc) return rc;
 			usleep(100 * 1000);

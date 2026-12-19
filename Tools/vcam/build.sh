@@ -24,6 +24,33 @@ git -C "$SRC" checkout --quiet "$VCAM_COMMIT"
 rm -rf "$OBJ" && mkdir -p "$OBJ"
 cd "$SRC"
 
+# Test-only overrides: vcam hardcodes its discovery broadcast (192.168.1.255)
+# and tether client (192.168.1.7). Let VCAM_BROADCAST / VCAM_TETHER_CLIENT
+# point them at this machine.
+git checkout --quiet -- src/fuji/ssdp.c src/fuji/server.c
+sed -i '' 's|inet_pton(AF_INET, "192.168.1.255", &broadcast_addr.sin_addr)|inet_pton(AF_INET, getenv("VCAM_BROADCAST") ? getenv("VCAM_BROADCAST") : "192.168.1.255", \&broadcast_addr.sin_addr)|' src/fuji/ssdp.c
+sed -i '' 's|fuji_tether_connect("192.168.1.7", 51560);|fuji_tether_connect(getenv("VCAM_TETHER_CLIENT") ? getenv("VCAM_TETHER_CLIENT") : "192.168.1.7", 51560);|' src/fuji/server.c
+# Real cameras send an invite on the tether port; vcam connects silently.
+python3 - <<'PY'
+p = "src/fuji/ssdp.c"
+s = open(p).read()
+old = """	// TODO: Listen to datagrams from client - we don't actually need to though
+	connect_to_invite_server(port, ip);
+	return 0;"""
+new = """	int fd = connect_to_invite_server(port, ip);
+	if (fd < 0) return -1;
+	char invite[256];
+	snprintf(invite, sizeof(invite), "NOTIFY * HTTP/1.1\\r\\nCAMERANAME: X-H1\\r\\nDSCPORT: 55740\\r\\n\\r\\n");
+	write(fd, invite, strlen(invite));
+	char reply[128];
+	read(fd, reply, sizeof(reply));
+	close(fd);
+	return 0;"""
+assert old in s
+open(p, "w").write(s.replace(old, new, 1))
+PY
+grep -q VCAM_BROADCAST src/fuji/ssdp.c && grep -q VCAM_TETHER_CLIENT src/fuji/server.c || { echo "vcam patch failed" >&2; exit 1; }
+
 SOURCES=(
   src/liveview.c src/log.c src/vcamera.c src/pack.c src/packet.c src/ops.c src/ptpip.c
   src/data.c src/props.c src/socket.c

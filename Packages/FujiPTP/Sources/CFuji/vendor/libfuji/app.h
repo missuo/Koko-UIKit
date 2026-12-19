@@ -29,4 +29,7 @@ int app_ptp_download_file(struct PtpRuntime *r, struct PtpObjectInfo *oi, int ob
 /// @brief Client should (trigger from a queue) start downloading a file and save it to disk
 int app_queue_file_for_download(struct PtpRuntime *r, int object_id);
 
+/// @brief koko: called for every (code, value) pair read from PTP_DPC_FUJI_EventsList_D212
+void app_on_event(struct PtpRuntime *r, uint16_t code, uint32_t value);
+
 #endif

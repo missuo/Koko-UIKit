@@ -78,6 +78,16 @@ public enum FujiGATT {
         public static var geotagSyncInterval: CBUUID { CBUUID(string: "C95D91AE-B247-4D6D-8661-7DD5D6A0F85B") }
         /// Reports the access-point state after a Wi-Fi trigger.
         public static var notification9: CBUUID { CBUUID(string: "82A9F452-C5CE-4EF5-8203-3FC9A47F8171") }
+        public static var notification5: CBUUID { CBUUID(string: "75823784-FBB7-4B71-ABAE-CD9A34072E3C") }
+        public static var notification7: CBUUID { CBUUID(string: "AAB609C4-94DD-4D89-BC60-665D5090B828") }
+        public static var notification8: CBUUID { CBUUID(string: "2A125640-706D-4DD1-B420-C0F4AB93C361") }
+        public static var notification10: CBUUID { CBUUID(string: "DEEF7187-3F43-4364-9E22-11A8C8A15951") }
+    }
+
+    /// Secure firmware: unknown service whose only characteristic notifies.
+    public enum Not3 {
+        public static var service: CBUUID { CBUUID(string: "804DAA8E-FFEB-4AB3-8E75-6EDD7303208D") }
+        public static var notification3: CBUUID { CBUUID(string: "7170FD5A-56D9-4C19-B043-7A7047D8E1A0") }
     }
 
     public enum Lens {

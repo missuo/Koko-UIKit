@@ -15,6 +15,7 @@ let package = Package(
             path: "Sources/CFuji",
             exclude: [
                 "VENDOR.md",
+                "patches",
                 "vendor/libfuji/LICENSE",
                 "vendor/libpict/LICENSE",
             ],

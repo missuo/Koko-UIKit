@@ -217,6 +217,14 @@ int ptpip_connect_video(struct PtpRuntime *r, const char *addr, int port) {
 	}
 }
 
+// koko: expose the socket fds so another thread can shutdown() them to unblock reads
+int ptpip_get_fds(struct PtpRuntime *r, int fds[3]) {
+	if (r->comm_priv == NULL) { fds[0] = fds[1] = fds[2] = 0; return 0; }
+	struct PtpCommPriv *b = (struct PtpCommPriv *)r->comm_priv;
+	fds[0] = b->fd; fds[1] = b->evfd; fds[2] = b->vidfd;
+	return 0;
+}
+
 int ptpip_device_close(struct PtpRuntime *r) {
 	struct PtpCommPriv *b = init_comm(r);
 	if (b->fd) close(b->fd);

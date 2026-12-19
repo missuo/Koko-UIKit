@@ -29,9 +29,12 @@ targets:
     platform: iOS
     sources:
       - App
+      - path: NOTICE
+        buildPhase: resources
     dependencies:
       - package: KokoCore
       - package: KokoShared
+      - package: FujiBLE
       - package: FujiPTP
       - target: KokoActivity
     entitlements:
@@ -58,6 +61,8 @@ targets:
         NSLocationAlwaysAndWhenInUseUsageDescription: Koko keeps geotagging while it runs in the background, so photos taken with the phone in your pocket still get a location.
         NSLocalNetworkUsageDescription: Koko talks to your camera over its Wi-Fi network to browse and download photos.
         NSPhotoLibraryAddUsageDescription: Koko saves photos downloaded from your camera to your library.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         CFBundleURLTypes:
           - CFBundleURLName: sb.moe.koko
             CFBundleURLSchemes: [koko]

@@ -1,0 +1,10 @@
+--- upstream/libfuji/app.h
++++ koko/libfuji/app.h
+@@ -29,4 +29,7 @@
+ /// @brief Client should (trigger from a queue) start downloading a file and save it to disk
+ int app_queue_file_for_download(struct PtpRuntime *r, int object_id);
+ 
++/// @brief koko: called for every (code, value) pair read from PTP_DPC_FUJI_EventsList_D212
++void app_on_event(struct PtpRuntime *r, uint16_t code, uint32_t value);
++
+ #endif

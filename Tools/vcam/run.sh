@@ -1,7 +1,7 @@
 #!/bin/bash
 # Start / stop a vcam-emulated Fujifilm camera for integration tests.
 #
-#   Tools/vcam/run.sh start [model]   # default model: fuji_x_t5; prints the camera IP
+#   Tools/vcam/run.sh start [model] [vcam flags…]   # default model: fuji_x_t5; prints the camera IP
 #   Tools/vcam/run.sh stop
 #   Tools/vcam/run.sh log
 #
@@ -33,9 +33,10 @@ case "${1:-}" in
     [ -x "$VCAM" ] || "$HERE/build.sh" >&2
     stop
     model="${2:-fuji_x_t5}"
+    shift; shift || true
     cd "$BUILD/src"
     # vcam logs to a tty; `script` gives it one so the log isn't block-buffered.
-    nohup script -q "$LOG" "$VCAM" "$model" tcp --local-ip </dev/null >/dev/null 2>&1 &
+    nohup script -q "$LOG" "$VCAM" "$model" tcp --local-ip ${@+"$@"} </dev/null >/dev/null 2>&1 &
     echo $! > "$PIDFILE"
     for _ in $(seq 1 40); do
       ip="$(listening_ip)"
@@ -47,5 +48,5 @@ case "${1:-}" in
     ;;
   stop) stop ;;
   log) tr -d '\r' < "$LOG" ;;
-  *) echo "usage: $0 start [model] | stop | log" >&2; exit 2 ;;
+  *) echo "usage: $0 start [model] [flags…] | stop | log" >&2; exit 2 ;;
 esac

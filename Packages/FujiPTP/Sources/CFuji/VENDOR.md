@@ -18,9 +18,21 @@ Copied as-is from upstream; Koko's own C lives only in `koko_host.c` and `includ
 
 ## Local patches
 
-None yet. Every change to a vendored file must be listed here with its reason.
+Every change to a vendored file is listed here; `patches/` holds the diffs
+against upstream (regenerate with `diff -u` after editing a vendored file).
 
-Known upstream issues to patch (see DESIGN.md §6.4):
-- `fuji.c` `fuji_get_events`: the wireless-tether loop indexes `a->data[i]`; it should be `a->data[y]`.
-- `fuji.c` `fuji_reset_ptp`: `if (r->priv == NULL) free(r->priv);` should be `!= NULL` (leaks the previous priv).
-- `fuji.c` `fuji_ptp_set_liveview_setting`: not implemented (returns -1).
+| File | Change | Why |
+|---|---|---|
+| `libfuji/fuji.c` | `fuji_get_events`: tether loop uses `a->data[y]` instead of `a->data[i]` | upstream reads the wrong slot |
+| `libfuji/fuji.c` | `fuji_reset_ptp`: `!= NULL` before `free(r->priv)` | upstream leaked the old priv |
+| `libfuji/fuji.c` | `fuji_setup`: wait-for-OK loop returns `PTP_CANCELLED` when `app_check_thread_cancel` says so | the "press OK on the camera" wait could not be aborted |
+| `libfuji/fuji.c` | `fuji_get_events`: calls `app_on_event(r, code, value)` for each change | Swift gets property-change events |
+| `libfuji/app.h` | declares `app_on_event` | for the above |
+| `libfuji/discovery.c` | `koko_broadcast_address()` from `getifaddrs` replaces the hardcoded `192.168.1.255` | discovery only worked on 192.168.1.x networks |
+| `libfuji/discovery.c` | tether invite: peer address / port 55740 by default, 5 s receive timeout, fd closed on every path | a silent peer blocked discovery forever; invites without `DSC:` had no camera IP |
+| `libpict/ip.c` | adds `ptpip_get_fds()` | `koko_ptp_interrupt` shuts the sockets down from another thread |
+
+Upstream issues handled in `koko_host.c` instead of patching:
+- Wireless tether setup: libfuji overwrote the transport; `koko_tether_setup` does the handshake itself.
+- `ptp_parse_prop_desc` aborts on unusual forms; Koko parses descriptors itself (incl. the Fuji bulk list, 0x902B).
+- `fuji_ptp_set_liveview_setting` is unimplemented upstream; Koko does not use it.

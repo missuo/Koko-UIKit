@@ -1,0 +1,95 @@
+--- upstream/libfuji/discovery.c
++++ koko/libfuji/discovery.c
+@@ -16,6 +16,7 @@
+ 	#include <sys/select.h>
+ 	#include <poll.h>
+ 	#include <arpa/inet.h>
++	#include <ifaddrs.h>
+ #endif
+ #include <ptp.h>
+ #include "app.h"
+@@ -250,12 +251,11 @@
+ 	}
+ 
+ 	rc = send(client_fd, resp, strlen(resp), 0);
++	close(client_fd);
+ 	if (rc < 0) {
+ 		ptp_error_log(s->r, "Failed to send response\n");
+ 		return -1;
+ 	}
+-
+-	close(client_fd);
+ 	close(server_fd);
+ 
+ 	return 0;
+@@ -440,11 +440,18 @@
+ 
+ 	ptp_verbose_log(s->r, "invite server: Connection accepted from %s:%d\n", inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+ 
+-	// We don't really care about this info
++	// koko: default to the peer address / standard port when the invite has no
++	// DSC / DSCPORT headers, and never block forever on a silent peer.
++	snprintf(info->camera_ip, sizeof(info->camera_ip), "%s", inet_ntoa(client_addr.sin_addr));
++	info->camera_port = 55740;
++	struct timeval tv = { .tv_sec = 5, .tv_usec = 0 };
++	setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
++
+ 	char buffer[1024];
+ 	int rc = (int)recv(client_fd, buffer, sizeof(buffer) - 1, 0);
+ 	if (rc < 0) {
+-		perror("recv fail\n");
++		ptp_error_log(s->r, "invite server: recv failed: %d\n", errno);
++		close(client_fd);
+ 		return -1;
+ 	}
+ 	buffer[rc] = '\0';
+@@ -455,15 +462,15 @@
+ 	while (cur != NULL) {
+ 		if (!strcmp(cur, "DSC")) {
+ 			cur = strtok_r(NULL, delim, &saveptr);
+-			if (cur == NULL) return -1;
++			if (cur == NULL) break;
+ 			snprintf(info->camera_ip, sizeof(info->camera_ip), "%s", cur);
+ 		} else if (!strcmp(cur, "CAMERANAME")) {
+ 			cur = strtok_r(NULL, delim, &saveptr);
+-			if (cur == NULL) return -1;
++			if (cur == NULL) break;
+ 			snprintf(info->camera_model, sizeof(info->camera_model), "%s", cur);
+ 		} else if (!strcmp(cur, "DSCPORT")) {
+ 			cur = strtok_r(NULL, delim, &saveptr);
+-			if (cur == NULL) return -1;
++			if (cur == NULL) break;
+ 			char port_buf[16];
+ 			snprintf(port_buf, sizeof(port_buf), "%s", cur);
+ 			info->camera_port = (int)strtol(port_buf, NULL, 10);
+@@ -495,11 +502,29 @@
+ 	return sock;
+ }
+ 
++// koko: directed broadcast address of the interface that owns local_ip
++static in_addr_t koko_broadcast_address(const char *local_ip) {
++	in_addr_t result = INADDR_BROADCAST;
++	struct ifaddrs *list = NULL;
++	if (getifaddrs(&list) != 0) return result;
++	in_addr_t ip = inet_addr(local_ip);
++	for (struct ifaddrs *it = list; it != NULL; it = it->ifa_next) {
++		if (it->ifa_addr == NULL || it->ifa_netmask == NULL || it->ifa_addr->sa_family != AF_INET) continue;
++		in_addr_t addr = ((struct sockaddr_in *)it->ifa_addr)->sin_addr.s_addr;
++		if (addr != ip) continue;
++		in_addr_t mask = ((struct sockaddr_in *)it->ifa_netmask)->sin_addr.s_addr;
++		result = (addr & mask) | ~mask;
++		break;
++	}
++	freeifaddrs(list);
++	return result;
++}
++
+ static int send_pcss_datagram(int sock, const char *local_ip) {
+ 	struct sockaddr_in addr;
+ 	addr.sin_family = AF_INET;
+ 	addr.sin_port = htons(FUJI_PCSS_BROADCAST);
+-	addr.sin_addr.s_addr = inet_addr("192.168.1.255");
++	addr.sin_addr.s_addr = koko_broadcast_address(local_ip); // koko: was hardcoded 192.168.1.255
+ 
+ 	char broadcast[512];
+ 	sprintf(
