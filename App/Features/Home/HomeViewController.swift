@@ -153,7 +153,10 @@ final class HomeViewController: UICollectionViewController {
             guard let camera = coordinator.camera else { break }
             content = UIListContentConfiguration.valueCell()
             content = UIListContentConfiguration.subtitleCell()
-            content.image = UIImage(systemName: camera.usesBluetooth ? "camera.fill" : "wifi")
+            // Model from PTP once known; before that the advertised name ("X-S20-1234") works.
+            content.image = CameraGlyph.image(for: camera.model ?? camera.name)
+            content.imageProperties.maximumSize = CGSize(width: 52, height: 36)
+            content.imageProperties.reservedLayoutSize = CGSize(width: 52, height: 36)
             content.text = camera.name
             content.textProperties.font = .preferredFont(forTextStyle: .title3).withWeight(.semibold)
             var lines: [String] = []

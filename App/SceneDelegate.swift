@@ -40,6 +40,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         case "settings": SettingsViewController(environment: environment)
         case "autosave": AutoSaveViewController(environment: environment)
         case "receive": ReceiveViewController(environment: environment)
+        case "glyphs": CameraGlyphPreviewController()
         case "download":
             // Queue every photo on the card, then show the queue.
             {
