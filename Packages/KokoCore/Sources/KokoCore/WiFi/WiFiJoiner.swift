@@ -1,5 +1,6 @@
 import FujiBLE
 import FujiPTP
+import Darwin
 import Foundation
 import Network
 #if os(iOS)
@@ -11,13 +12,15 @@ public enum WiFiJoinError: Error, Sendable, CustomStringConvertible {
     case notJoined(String)
     case noWiFiInterface
     case unsupported
+    case unreachable(String)
 
     public var description: String {
         switch self {
         case .userDenied: "Joining the camera's Wi-Fi was declined"
-        case .notJoined(let ssid): "Could not join \(ssid)"
+        case .notJoined(let ssid): "Could not join \(ssid). If the camera's Wi-Fi screen is still open, press BACK on the camera and try again."
         case .noWiFiInterface: "Wi-Fi is not available"
         case .unsupported: "Joining Wi-Fi networks is not supported here"
+        case .unreachable(let host): "Joined the camera's Wi-Fi but couldn't reach it at \(host). Check that Koko is allowed in Settings › Privacy & Security › Local Network, then try again."
         }
     }
 }
@@ -50,8 +53,8 @@ public enum WiFiJoiner {
             default: throw WiFiJoinError.notJoined("\(credentials.ssid): \(error.localizedDescription)")
             }
         }
-        // apply() can return before the association finished.
-        let deadline = ContinuousClock.now + .seconds(15)
+        // apply() can return before the association finished; cameras can be slow.
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if await currentSSID() == credentials.ssid {
                 Log.wifi.info("joined \(credentials.ssid)")
@@ -113,6 +116,40 @@ public enum WiFiJoiner {
     }
 
     /// Socket hook for `PTPConnectOptions.configureSocket`.
+    /// The IPv4 address the phone has on an interface (by index, else en0), if any.
+    public static func ipv4Address(interface index: UInt32?) -> String? {
+        var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+        let ifName: String
+        if let index, if_indextoname(index, &name) != nil {
+            ifName = String(decoding: name.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        } else {
+            ifName = "en0"
+        }
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let ifa = entry.pointee
+            guard let addr = ifa.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+                  String(cString: ifa.ifa_name) == ifName else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let value = String(decoding: host.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+            if !value.hasPrefix("169.254.") { return value }
+        }
+        return nil
+    }
+
+    /// Wait until DHCP on the camera network gave the phone an address.
+    public static func waitForAddress(interface index: UInt32?, timeout: Duration = .seconds(15)) async -> String? {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if let address = ipv4Address(interface: index) { return address }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return nil
+    }
+
     public static func binding(toInterface index: UInt32?) -> (@Sendable (Int32) -> Int32)? {
         guard let index else { return nil }
         return SocketBinding.interface(index: index)

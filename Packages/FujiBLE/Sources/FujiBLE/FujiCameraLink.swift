@@ -274,7 +274,7 @@ public actor FujiCameraLink {
 
     /// Read the access-point credentials and ask the camera to start it.
     /// Returns once the camera reports the access point is up.
-    public func prepareWiFi(timeout: Duration = .seconds(10)) async throws -> WiFiCredentials {
+    public func prepareWiFi(timeout: Duration = .seconds(20)) async throws -> WiFiCredentials {
         let ssidData = try await client.read(FujiGATT.NotX.wifiSSID)
         let ssid = String(decoding: ssidData.prefix { $0 != 0 }, as: UTF8.self)
         guard !ssid.isEmpty else { throw BLEError.handshake("camera reported no Wi-Fi SSID") }
@@ -292,42 +292,50 @@ public actor FujiCameraLink {
         try await Task.sleep(for: .milliseconds(300))
         try await client.write(Data(FujiGATT.Signal.wifiTrigger), to: FujiGATT.Shutter.wifiTrigger)
 
+        // IND1 goes 2 (starting) → 1 (access point up); X-S20 takes ~8 s. libfuji
+        // joins even without the signal, so a timeout only gets logged: the join
+        // itself shows whether the access point is there.
         let ready = try await withThrowingTaskGroup(of: Bool.self) { group in
-            group.addTask {
+            group.addTask { [log] in
                 for await event in states {
-                    if case .accessPointState(1) = event { return true }
+                    if case .accessPointState(let value) = event {
+                        log?("access point state \(value)")
+                        if value == 1 { return true }
+                    }
                 }
                 return false
             }
-            group.addTask { [client] in
-                // Secure firmware also exposes the state as NOT9; poll it.
-                guard await client.has(FujiGATT.NotX.notification9) else {
-                    try await Task.sleep(for: timeout)
-                    return false
-                }
+            group.addTask { [client, log] in
+                guard await client.has(FujiGATT.NotX.notification9) else { return await Self.sleepFalse(timeout) }
                 let deadline = ContinuousClock.now + timeout
+                var last: UInt8?
                 while ContinuousClock.now < deadline {
-                    if let value = try? await client.read(FujiGATT.NotX.notification9), value.first == 1 { return true }
+                    if let value = try? await client.read(FujiGATT.NotX.notification9), let first = value.first {
+                        if first != last { log?("NOT9 \(value.hex)"); last = first }
+                        if first == 1 { return true }
+                    }
                     try await Task.sleep(for: .milliseconds(500))
                 }
                 return false
             }
-            group.addTask {
-                try await Task.sleep(for: timeout)
-                return false
-            }
+            group.addTask { await Self.sleepFalse(timeout) }
             var result = false
-            for try await value in group {
-                result = value
-                if value { break }
-                // A "false" from the NOT9 poller or timer ends the wait.
+            for try await value in group where value {
+                result = true
                 break
             }
             group.cancelAll()
             return result
         }
-        guard ready else { throw BLEError.cameraBusy }
+        if !ready { log?("no access-point-ready signal after \(timeout); joining anyway") }
         return WiFiCredentials(ssid: ssid, password: password)
+    }
+}
+
+extension FujiCameraLink {
+    fileprivate static func sleepFalse(_ duration: Duration) async -> Bool {
+        try? await Task.sleep(for: duration)
+        return false
     }
 }
 

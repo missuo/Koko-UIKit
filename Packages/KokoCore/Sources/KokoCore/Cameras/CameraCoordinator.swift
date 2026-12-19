@@ -328,16 +328,18 @@ public final class CameraCoordinator {
             }
             #if os(iOS) && !targetEnvironment(simulator)
             interface = try? await WiFiJoiner.wifiInterfaceIndex()
+            if credentials != nil {
+                // "Joined" only means associated; connecting before DHCP fails with EHOSTUNREACH.
+                if let address = await WiFiJoiner.waitForAddress(interface: interface) {
+                    Log.wifi.info("address \(address) on interface \(interface.map(String.init) ?? "en0")")
+                } else {
+                    Log.wifi.error("no IPv4 address on the camera network yet")
+                }
+            }
             #endif
 
             wifiPhase = .connecting
-            let session = try await PTPSession.connect(PTPConnectOptions(
-                host: settings.cameraHost,
-                transport: transport,
-                clientName: settings.deviceName,
-                configureSocket: WiFiJoiner.binding(toInterface: interface),
-                log: PTPLogBridge.forward
-            ))
+            let session = try await connectPTP(transport: transport, interface: interface)
             self.session = session
             let state = try await session.state
             sessionState = state
@@ -355,6 +357,31 @@ public final class CameraCoordinator {
                 joinedSSID = nil
             }
             throw error
+        }
+    }
+
+    /// The camera's PTP server can start after its access point, and iOS blocks
+    /// local connections until the Local Network prompt is answered: retry
+    /// "no device" failures for a while.
+    private func connectPTP(transport: PTPTransport, interface: UInt32?) async throws -> PTPSession {
+        let deadline = ContinuousClock.now + .seconds(20)
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                return try await PTPSession.connect(PTPConnectOptions(
+                    host: settings.cameraHost,
+                    transport: transport,
+                    clientName: settings.deviceName,
+                    configureSocket: WiFiJoiner.binding(toInterface: interface),
+                    log: PTPLogBridge.forward
+                ))
+            } catch let error as PTPError where error.code == -1 && ContinuousClock.now < deadline {
+                Log.wifi.info("camera not reachable yet (attempt \(attempt)); retrying")
+                try await Task.sleep(for: .seconds(1))
+            } catch let error as PTPError where error.code == -1 {
+                throw WiFiJoinError.unreachable(settings.cameraHost)
+            }
         }
     }
 
