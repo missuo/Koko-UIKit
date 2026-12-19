@@ -75,6 +75,8 @@ public final class GalleryModel {
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectAttempts = 0
     @ObservationIgnored private var isOpen = false
+    /// We hold a claim on the coordinator's Wi-Fi session (also while it opens).
+    @ObservationIgnored private var holdsWiFi = false
 
     public init(coordinator: CameraCoordinator, transfers: TransferManager) {
         self.coordinator = coordinator
@@ -91,13 +93,16 @@ public final class GalleryModel {
         isOpen = true
         showCachedListing()
         phase = .connecting
+        holdsWiFi = true
         do {
             let session = try await coordinator.acquireWiFi(.gallery)
+            guard isOpen else { return }   // left the screen while connecting
             self.session = session
             listenForEvents()
             try await reload()
             reconnectAttempts = 0
         } catch {
+            holdsWiFi = false
             phase = .failed(CameraCoordinator.message(for: error))
         }
     }
@@ -112,8 +117,9 @@ public final class GalleryModel {
         eventsTask = nil
         wanted.removeAll()
         cache?.saveNow()
-        if session != nil {
-            session = nil
+        session = nil
+        if holdsWiFi {
+            holdsWiFi = false
             coordinator.releaseWiFi(.gallery)
         }
         phase = .idle
@@ -135,6 +141,14 @@ public final class GalleryModel {
         if cache == nil { cache = GalleryCache(cameraID: camera.id) }
         guard let cache else { return }
         phase = .loading
+        // Remote image view: browsing without it gets the session dropped ~30 s in.
+        do {
+            try await session.enterGallery()
+        } catch let error as PTPError where error.isConnectionLost {
+            throw error
+        } catch {
+            Log.ptp.info("enter gallery: \(error)")
+        }
         storages = try await session.storages()
         currentStorageID = await session.currentStorageID
         let state = try await session.state
@@ -212,8 +226,9 @@ public final class GalleryModel {
         loader = nil
         eventsTask?.cancel()
         eventsTask = nil
-        if session != nil {
-            session = nil
+        session = nil
+        if holdsWiFi {
+            holdsWiFi = false
             coordinator.releaseWiFi(.gallery)
         }
         guard isOpen, reconnectAttempts < 3, reconnectTask == nil else {

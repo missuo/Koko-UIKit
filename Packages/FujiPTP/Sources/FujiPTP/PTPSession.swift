@@ -272,6 +272,12 @@ public actor PTPSession {
         return Data(bytes: data, count: Int(length))
     }
 
+    /// Put the camera in remote image view before browsing (see koko_ptp_enter_gallery).
+    public func enterGallery() throws {
+        let handle = try requireHandle()
+        try check(koko_ptp_enter_gallery(handle), "enter gallery")
+    }
+
     /// Bytes of the original file, e.g. its header for EXIF.
     public func readRange(_ objectHandle: UInt32, offset: UInt32 = 0, length: UInt32) throws -> Data {
         let handle = try requireHandle()

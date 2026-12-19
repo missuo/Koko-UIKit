@@ -304,7 +304,10 @@ public final class CameraCoordinator {
         sessionOpening = opening
         defer { sessionOpening = nil }
         do {
-            return try await opening.value
+            let session = try await opening.value
+            // Everyone who asked left while it opened: start the idle timer.
+            if wifiHolders.isEmpty { scheduleIdleClose() }
+            return session
         } catch {
             wifiHolders.remove(purpose)
             throw error
@@ -315,6 +318,10 @@ public final class CameraCoordinator {
     public func releaseWiFi(_ purpose: WiFiPurpose) {
         wifiHolders.remove(purpose)
         guard wifiHolders.isEmpty, session != nil else { return }
+        scheduleIdleClose()
+    }
+
+    private func scheduleIdleClose() {
         idleCloseTask?.cancel()
         idleCloseTask = Task { [weak self] in
             // Re-opening costs a Bluetooth trigger plus a join (~15 s), so keep the

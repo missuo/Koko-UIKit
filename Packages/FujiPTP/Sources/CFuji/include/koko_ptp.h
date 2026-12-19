@@ -170,6 +170,10 @@ int koko_ptp_list_handles(KokoPTP *session, uint32_t *out, int max);
 
 int koko_ptp_start_liveview(KokoPTP *session);
 int koko_ptp_stop_liveview(KokoPTP *session);
+/// Switch the camera to remote image view (CameraState/ClientState), as X App
+/// does when browsing. Without it an X-S20 opened over Bluetooth drops the
+/// session about 30 s into browsing. No-op if already there or in live view.
+int koko_ptp_enter_gallery(KokoPTP *session);
 /// Next JPEG frame from the live view socket. `*length` is 0 if none was ready.
 int koko_ptp_read_liveview_frame(KokoPTP *session, const uint8_t **data, unsigned int *length);
 int koko_ptp_capture(KokoPTP *session);

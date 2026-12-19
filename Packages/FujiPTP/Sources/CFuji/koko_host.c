@@ -27,6 +27,7 @@ struct KokoPTP {
 	KokoPTPCallbacks callbacks;
 	int connected;
 	int liveview_active;
+	int gallery_active;   // camera switched to remote image view (DF00/DF01)
 };
 
 // MARK: - Helpers
@@ -489,7 +490,10 @@ int koko_ptp_start_liveview(KokoPTP *s) {
 	if (s == NULL || s->runtime == NULL) return PTP_RUNTIME_ERR;
 	if (s->liveview_active) return 0;
 	int rc = fuji_config_liveview(s->runtime);
-	if (rc == 0) s->liveview_active = 1;
+	if (rc == 0) {
+		s->liveview_active = 1;
+		s->gallery_active = 0;
+	}
 	return rc;
 }
 
@@ -499,7 +503,16 @@ int koko_ptp_stop_liveview(KokoPTP *s) {
 	s->liveview_active = 0;
 	int rc = fuji_end_liveview(s->runtime);
 	int rc2 = fuji_config_image_gallery(s->runtime);
+	if (rc2 == 0) s->gallery_active = 1;
 	return rc ? rc : rc2;
+}
+
+int koko_ptp_enter_gallery(KokoPTP *s) {
+	if (s == NULL || s->runtime == NULL) return PTP_RUNTIME_ERR;
+	if (s->gallery_active || s->liveview_active) return 0;
+	int rc = fuji_config_image_gallery(s->runtime);
+	if (rc == 0) s->gallery_active = 1;
+	return rc;
 }
 
 int koko_ptp_read_liveview_frame(KokoPTP *s, const uint8_t **data, unsigned int *length) {
