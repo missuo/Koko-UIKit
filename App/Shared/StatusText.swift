@@ -31,9 +31,9 @@ enum StatusText {
     static func wifi(_ phase: CameraCoordinator.WiFiPhase) -> String? {
         switch phase {
         case .off: nil
-        case .preparing: String(localized: "Asking the camera to start Wi-Fi…")
-        case .joining(let ssid): String(localized: "Joining \(ssid)…")
-        case .connecting: String(localized: "Opening session…")
+        case .preparing: String(localized: "Turning on the camera's Wi-Fi…")
+        case .joining: String(localized: "Joining the camera's Wi-Fi…")
+        case .connecting: String(localized: "Connecting to the camera…")
         case .ready(let state): String(localized: "Wi-Fi: \(cameraState(state))")
         case .failed(let message): message
         }

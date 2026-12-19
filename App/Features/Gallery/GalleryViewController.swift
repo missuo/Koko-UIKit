@@ -53,6 +53,13 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         self?.toggleSelectNew()
     })
 
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private lazy var spinnerItem: UIBarButtonItem = {
+        let item = UIBarButtonItem(customView: spinner)
+        item.hidesSharedBackground = true
+        return item
+    }()
+
     init(model: GalleryModel, environment: AppEnvironment) {
         self.model = model
         self.environment = environment
@@ -125,23 +132,21 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
     override func updateProperties() {
         super.updateProperties()
         let hasItems = !model.handles.isEmpty
+        // No status text under the title: a small spinner while connecting,
+        // a reconnect button when offline, and messages only in the middle of
+        // an empty screen.
+        var busy = false
         switch model.phase {
         case .idle, .connecting, .loading:
-            // One place only: in the middle while the grid is empty, in the
-            // subtitle once cached photos are on screen.
+            busy = true
             let text = if case .loading = model.phase {
                 String(localized: "Reading the memory card…")
             } else {
-                StatusText.wifi(environment.coordinator.wifiPhase) ?? String(localized: "Connecting…")
+                StatusText.wifi(environment.coordinator.wifiPhase) ?? String(localized: "Connecting to the camera…")
             }
-            navigationItem.subtitle = hasItems ? text : nil
             showStatus(hasItems ? nil : loading(text))
         case .loaded:
-            if model.pendingInfoCount > 0 {
-                navigationItem.subtitle = String(localized: "Sorting by day… \(model.pendingInfoCount) left")
-            } else {
-                navigationItem.subtitle = String(localized: "\(model.handles.count) items · \(model.newCount) new")
-            }
+            busy = model.pendingInfoCount > 0
             if !hasItems {
                 var config = UIContentUnavailableConfiguration.empty()
                 config.image = UIImage(systemName: "photo")
@@ -157,10 +162,8 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
             }
         case .failed(let message):
             if hasItems {
-                navigationItem.subtitle = String(localized: "Offline – tap ↻ to reconnect")
                 showStatus(nil)
             } else {
-                navigationItem.subtitle = nil
                 var config = UIContentUnavailableConfiguration.empty()
                 config.image = UIImage(systemName: "wifi.exclamationmark")
                 config.text = String(localized: "Can't reach the camera")
@@ -172,6 +175,8 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
                 showStatus(config)
             }
         }
+        navigationItem.subtitle = nil
+        updateTitle()
 
         // Downloads finishing change the badges and the "new" count.
         let finished = environment.transfers.jobs.filter(\.state.isFinished).count
@@ -195,7 +200,12 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
             left.append(downloadNewButton)
         }
         if case .failed = model.phase, hasItems {
-            left.append(UIBarButtonItem(image: UIImage(systemName: "arrow.clockwise"), primaryAction: UIAction { [weak self] _ in self?.reconnect() }))
+            let item = UIBarButtonItem(image: UIImage(systemName: "wifi.slash"), primaryAction: UIAction { [weak self] _ in self?.reconnect() })
+            item.accessibilityLabel = String(localized: "Offline. Reconnect")
+            left.append(item)
+        } else if busy && hasItems && !isEditing {
+            spinner.startAnimating()
+            left.append(spinnerItem)
         }
         navigationItem.leftItemsSupplementBackButton = true
         navigationItem.leftBarButtonItems = left
@@ -382,11 +392,25 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         setNeedsUpdateProperties()
     }
 
+    /// Edit mode shows how many photos are picked in place of All / New.
+    private func updateTitle() {
+        if isEditing {
+            navigationItem.titleView = nil
+            navigationItem.title = selected.isEmpty
+                ? String(localized: "Select Photos")
+                : String(localized: "\(selected.count) Selected")
+        } else {
+            navigationItem.titleView = filterControl
+            navigationItem.title = String(localized: "Photos")
+        }
+    }
+
     private func updateToolbar() {
         let count = selected.count
         downloadButton.isEnabled = count > 0 && model.isConnected
         downloadButton.title = count > 0 ? String(localized: "Download \(count)") : String(localized: "Download")
         selectNewButton.title = count > 0 ? String(localized: "Deselect All") : String(localized: "Select New")
+        updateTitle()
     }
 
     private func setSelected(_ handles: some Sequence<UInt32>, _ on: Bool) {
