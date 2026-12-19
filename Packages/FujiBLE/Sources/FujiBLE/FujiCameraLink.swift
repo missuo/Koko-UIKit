@@ -295,8 +295,8 @@ public actor FujiCameraLink {
         // IND1 goes 2 (starting) → 1 (access point up); X-S20 takes ~8 s. libfuji
         // joins even without the signal, so a timeout only gets logged: the join
         // itself shows whether the access point is there.
-        let ready = try await withThrowingTaskGroup(of: Bool.self) { group in
-            group.addTask { [log] in
+        let ready = await firstSignal(within: timeout, [
+            { [log] in
                 for await event in states {
                     if case .accessPointState(let value) = event {
                         log?("access point state \(value)")
@@ -304,37 +304,46 @@ public actor FujiCameraLink {
                     }
                 }
                 return false
-            }
-            group.addTask { [client, log] in
-                guard await client.has(FujiGATT.NotX.notification9) else { return await Self.sleepFalse(timeout) }
-                let deadline = ContinuousClock.now + timeout
+            },
+            { [client, log] in
+                guard await client.has(FujiGATT.NotX.notification9) else { return false }
                 var last: UInt8?
-                while ContinuousClock.now < deadline {
+                while !Task.isCancelled {
                     if let value = try? await client.read(FujiGATT.NotX.notification9), let first = value.first {
                         if first != last { log?("NOT9 \(value.hex)"); last = first }
                         if first == 1 { return true }
                     }
-                    try await Task.sleep(for: .milliseconds(500))
+                    try? await Task.sleep(for: .milliseconds(500))
                 }
                 return false
-            }
-            group.addTask { await Self.sleepFalse(timeout) }
-            var result = false
-            for try await value in group where value {
-                result = true
-                break
-            }
-            group.cancelAll()
-            return result
-        }
+            },
+        ])
         if !ready { log?("no access-point-ready signal after \(timeout); joining anyway") }
         return WiFiCredentials(ssid: ssid, password: password)
     }
 }
 
-extension FujiCameraLink {
-    fileprivate static func sleepFalse(_ duration: Duration) async -> Bool {
-        try? await Task.sleep(for: duration)
+/// True as soon as any watcher reports true; false once `timeout` passes or
+/// every watcher gave up. Watchers still running are cancelled, so one that
+/// never returns (a notification listener) cannot hold the caller.
+func firstSignal(within timeout: Duration, _ watchers: [@Sendable () async -> Bool]) async -> Bool {
+    await withTaskGroup(of: Bool?.self) { group in
+        for watcher in watchers { group.addTask { await watcher() } }
+        group.addTask {
+            try? await Task.sleep(for: timeout)
+            return nil   // timed out
+        }
+        var pending = watchers.count
+        defer { group.cancelAll() }
+        while let value = await group.next() {
+            switch value {
+            case true?: return true
+            case nil: return false
+            case false?:
+                pending -= 1
+                if pending == 0 { return false }
+            }
+        }
         return false
     }
 }
