@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Location marker sitting in the lens, with a round window. -->
+  <path fill="#FFFFFF" fill-rule="evenodd" d="
+    M512 336
+    C590 336 650 396 650 472
+    C650 560 560 632 512 690
+    C464 632 374 560 374 472
+    C374 396 434 336 512 336 Z
+    M512 420 A54 54 0 1 0 512.1 420 Z"/>
+</svg>
