@@ -107,12 +107,16 @@ final class GalleryViewController: UIViewController, UICollectionViewDelegate {
         super.updateProperties()
         let hasItems = !model.handles.isEmpty
         switch model.phase {
-        case .idle, .connecting:
-            navigationItem.subtitle = StatusText.wifi(environment.coordinator.wifiPhase) ?? String(localized: "Connecting…")
-            showStatus(hasItems ? nil : loading(navigationItem.subtitle))
-        case .loading:
-            navigationItem.subtitle = String(localized: "Reading the memory card…")
-            showStatus(hasItems ? nil : loading(navigationItem.subtitle))
+        case .idle, .connecting, .loading:
+            // One place only: in the middle while the grid is empty, in the
+            // subtitle once cached photos are on screen.
+            let text = if case .loading = model.phase {
+                String(localized: "Reading the memory card…")
+            } else {
+                StatusText.wifi(environment.coordinator.wifiPhase) ?? String(localized: "Connecting…")
+            }
+            navigationItem.subtitle = hasItems ? text : nil
+            showStatus(hasItems ? nil : loading(text))
         case .loaded:
             if model.pendingInfoCount > 0 {
                 navigationItem.subtitle = String(localized: "Sorting by day… \(model.pendingInfoCount) left")
