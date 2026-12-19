@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- Lens barrel: a thick ring with a thin inner rim. -->
-  <path fill="#FFFFFF" fill-rule="evenodd" d="
-    M512 172 A340 340 0 1 1 511.9 172 Z
-    M512 262 A250 250 0 1 0 512.1 262 Z"/>
-  <path fill="#FFFFFF" fill-rule="evenodd" opacity="0.55" d="
-    M512 236 A276 276 0 1 1 511.9 236 Z
-    M512 250 A262 262 0 1 0 512.1 250 Z"/>
-</svg>
