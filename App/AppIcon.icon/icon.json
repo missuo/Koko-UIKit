@@ -1,6 +1,6 @@
 {
-  "fill": { "solid": "srgb:0.00392,0.56863,0.42745,1.00000" },
   "fill-specializations": [
+    { "value": { "solid": "srgb:0.00392,0.56863,0.42745,1.00000" } },
     { "appearance": "dark", "value": { "solid": "srgb:0.00392,0.23922,0.18039,1.00000" } }
   ],
   "groups": [
@@ -11,8 +11,8 @@
           "name": "pin",
           "image-name": "pin.svg",
           "glass": true,
-          "fill": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" },
           "fill-specializations": [
+            { "value": { "solid": "srgb:1.00000,1.00000,1.00000,1.00000" } },
             { "appearance": "dark", "value": { "solid": "srgb:0.92157,0.92157,0.94118,1.00000" } }
           ]
         }
