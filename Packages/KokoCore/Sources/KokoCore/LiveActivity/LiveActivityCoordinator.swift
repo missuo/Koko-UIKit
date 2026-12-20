@@ -3,6 +3,7 @@ import KokoShared
 import Observation
 #if canImport(ActivityKit) && os(iOS)
 import ActivityKit
+import UIKit
 #endif
 
 /// What the Live Activity should show right now, derived from app state.
@@ -21,6 +22,11 @@ struct ActivityPlan: Equatable, Sendable {
 /// - Requests a new activity only in the foreground and only while connected
 ///   (ActivityKit refuses background requests); adopts an existing one at launch.
 /// - Respects the user swiping it away until the next foreground connection.
+/// - Ends at once when the camera drops while Koko is in the background: the
+///   app stops location then and iOS suspends it, so no timer would ever run
+///   to end it later (it stayed in the Dynamic Island all night). The last
+///   state stays on the Lock Screen for a few minutes; the Dynamic Island
+///   clears right away.
 @MainActor
 public final class LiveActivityCoordinator {
     private let coordinator: CameraCoordinator
@@ -131,6 +137,12 @@ private actor ActivityApplier {
         wasConnected = plan.connected
         if dismissedCameraID == plan.cameraID { return }
 
+        // Camera gone and Koko in the background: end now, while we still can.
+        if !plan.connected && !foreground && plan.state.transfer == nil {
+            await finish(plan)
+            return
+        }
+
         if activity == nil || activity?.attributes.cameraID != plan.cameraID {
             if let existing = Activity<CameraActivityAttributes>.activities.first(where: {
                 $0.attributes.cameraID == plan.cameraID && $0.activityState == .active
@@ -208,6 +220,28 @@ private actor ActivityApplier {
         }
         activity = nil
         lastState = nil
+    }
+
+    /// Ends the live activities with their last state. The system removes them
+    /// from the Dynamic Island now and from the Lock Screen a few minutes
+    /// later, without the app having to run again.
+    private func finish(_ plan: ActivityPlan) async {
+        dismissalWatch?.cancel()
+        dismissalWatch = nil
+        activity = nil
+        lastState = nil
+        let live = Activity<CameraActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+        guard !live.isEmpty else { return }
+        // Keep running long enough to finish even if iOS is about to suspend us.
+        let work = await MainActor.run { UIApplication.shared.beginBackgroundTask(withName: "End Live Activity") }
+        let content = ActivityContent(state: plan.state, staleDate: .now)
+        let until = Date.now.addingTimeInterval(5 * 60)
+        for activity in live {
+            nonisolated(unsafe) let target = activity
+            await target.end(content, dismissalPolicy: .after(until))
+        }
+        Log.activity.info("Live Activity ended in background after disconnect (\(live.count))")
+        await MainActor.run { UIApplication.shared.endBackgroundTask(work) }
     }
 
     /// Ends ours and any orphan left by an earlier run of the app.
